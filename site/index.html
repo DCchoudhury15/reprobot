@@ -363,16 +363,16 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
 
   /* ================= the bot: a hound on the scent. three spots = the three runs of the demo ================= */
   var ST = {
-    idle:  { c: "#e9dfc6", lift: 6, eye: 1,    ear: 0,   amp: 8,  spd: 3,  base: 0 },
-    run:   { c: "#d9a441", lift: -14,  eye: 1,    ear: 4,   amp: 5,  spd: 14, base: 6 },
-    crash: { c: "#e0563f", lift: 20, eye: 1.15, ear: -32, amp: 3,  spd: 30, base: -14 },
-    ok:    { c: "#4fb58d", lift: 10, eye: .5,   ear: 0,   amp: 22, spd: 11, base: 0 },
-    hang:  { c: "#6aa3cf", lift: -4,  eye: .5,   ear: 6,   amp: 3,  spd: 2,  base: 30 },
-    oom:   { c: "#a391dd", lift: 2, eye: .7,   ear: -12, amp: 6,  spd: 6,  base: 10 },
-    shut:  { c: "#e9dfc6", lift: 12, eye: .12,  ear: 8,   amp: 0,  spd: 1,  base: 64 },
-    bored: { c: "#e9dfc6", lift: 4, eye: .45,  ear: 4,   amp: 4,  spd: 2,  base: 34 }
+    idle:  { c: "#e9dfc6", lift: 6, eye: 1,    ear: 0,   amp: 8,  spd: 3,  base: 0, bw: 0 },
+    run:   { c: "#d9a441", lift: -14,  eye: 1,    ear: 4,   amp: 5,  spd: 14, base: 6, bw: -.035 },
+    crash: { c: "#e0563f", lift: 20, eye: 1.15, ear: -32, amp: 3,  spd: 30, base: -14, bw: .09 },
+    ok:    { c: "#4fb58d", lift: 10, eye: .5,   ear: 0,   amp: 22, spd: 11, base: 0, bw: .045 },
+    hang:  { c: "#6aa3cf", lift: -4,  eye: .5,   ear: 6,   amp: 3,  spd: 2,  base: 30, bw: -.03 },
+    oom:   { c: "#a391dd", lift: 2, eye: .7,   ear: -12, amp: 6,  spd: 6,  base: 10, bw: .03 },
+    shut:  { c: "#e9dfc6", lift: 12, eye: .12,  ear: 8,   amp: 0,  spd: 1,  base: 64, bw: -.03 },
+    bored: { c: "#e9dfc6", lift: 4, eye: .45,  ear: 4,   amp: 4,  spd: 2,  base: 34, bw: -.035 }
   };
-  var SPOTS = [174, 200, 226], OFF = "#d6cab0";
+  var SPOTS = [174, 200, 226], OFF = "#c9874c";
   var bots = [], uid = 0, ptr = { x: -1, y: -1, t: -10 };
   function Flat(host, opts) {
     opts = opts || {};
@@ -383,22 +383,22 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
       h += '<path d="M2 270H298" stroke="#31454b" stroke-width="3" stroke-dasharray="3 9" stroke-linecap="round"/>' +
         '<g class="paper" transform="rotate(-12 34 250)"><rect x="12" y="232" width="44" height="34" rx="3" fill="#efe7d6"/><path class="pl" d="M20 243h28M20 252h18" fill="none" stroke="#a3977c" stroke-width="3.5" stroke-linecap="round"/></g>' +
         '<ellipse cx="186" cy="270" rx="84" ry="5" fill="#000" opacity=".3"/><g class="all">' +
-        '<g class="tail"><path d="M246 168Q278 152 266 114" fill="none" stroke="#efe7d6" stroke-width="14" stroke-linecap="round"/></g>' +
-        '<rect x="132" y="210" width="22" height="58" rx="11" fill="#c8a45c"/><rect x="224" y="210" width="22" height="58" rx="11" fill="#c8a45c"/>' +
-        '<rect x="116" y="148" width="140" height="80" rx="40" fill="#efe7d6"/>' +
-        '<rect x="152" y="212" width="23" height="56" rx="11.5" fill="#efe7d6"/><rect x="204" y="212" width="23" height="56" rx="11.5" fill="#efe7d6"/>';
-      SPOTS.forEach(function (x, i) { h += '<circle class="spot" data-i="' + i + '" cx="' + x + '" cy="186" r="11" fill="' + OFF + '" stroke="#b7a983" stroke-width="2"/><circle class="hit" data-i="' + i + '" cx="' + x + '" cy="186" r="15" fill="transparent"/>'; });
+        '<g class="tail"><path d="M246 168Q278 152 266 114" fill="none" stroke="#c9874c" stroke-width="15" stroke-linecap="round"/><circle cx="266" cy="114" r="7.5" fill="#fff8ec"/></g>' +
+        '<rect x="132" y="210" width="22" height="58" rx="11" fill="#e3d2b2"/><rect x="224" y="210" width="22" height="58" rx="11" fill="#e3d2b2"/>' +
+        '<rect x="116" y="148" width="140" height="80" rx="40" fill="#f3e5cc"/>' +
+        '<rect x="152" y="212" width="23" height="56" rx="11.5" fill="#f3e5cc"/><rect x="204" y="212" width="23" height="56" rx="11.5" fill="#f3e5cc"/><ellipse cx="164" cy="266" rx="15" ry="7" fill="#fff8ec"/><ellipse cx="216" cy="266" rx="15" ry="7" fill="#fff8ec"/>';
+      SPOTS.forEach(function (x, i) { h += '<circle class="spot" data-i="' + i + '" cx="' + x + '" cy="186" r="11" fill="' + OFF + '" stroke="#a96d3a" stroke-width="2"/><circle class="hit" data-i="' + i + '" cx="' + x + '" cy="186" r="15" fill="transparent"/>'; });
     }
     h += '<g class="head" data-s="idle">' +
-      '<rect x="124" y="150" width="14" height="42" rx="4" fill="#8c6f36" transform="rotate(18 131 170)"/><circle class="tag" cx="126" cy="198" r="6.5" fill="#e9dfc6" stroke="#8c6f36" stroke-width="2"/>' +
-      '<circle cx="96" cy="150" r="54" fill="#efe7d6"/>' +
-      '<rect x="32" y="158" width="68" height="44" rx="22" fill="#efe7d6" transform="rotate(-16 70 180)"/>' +
+      '<rect x="124" y="150" width="14" height="42" rx="4" fill="#34507c" transform="rotate(18 131 170)"/><circle class="tag" cx="126" cy="198" r="6.5" fill="#e9dfc6" stroke="#34507c" stroke-width="2"/>' +
+      '<circle cx="96" cy="150" r="54" fill="#f3e5cc"/><path d="M60 140c0-16 12-27 27-26 9 0 13 4 17 9 7 9 6 24-4 32-9 7-23 8-31 2-6-4-9-10-9-17z" fill="#c9874c"/>' +
+      '<rect x="32" y="158" width="68" height="44" rx="22" fill="#fff8ec" transform="rotate(-16 70 180)"/>' +
       '<rect class="tongue" x="54" y="196" width="15" height="20" rx="7.5" fill="#e98b86" transform="rotate(-10 61 200)"/>' +
       '<path d="M48 200q9 8 22 1" fill="none" stroke="#0a1114" stroke-width="3" stroke-linecap="round"/>' +
       '<circle class="nose" cx="40" cy="186" r="10" fill="#0a1114"/><circle cx="37" cy="182" r="3" fill="#fff" opacity=".5"/>' +
       '<circle cx="68" cy="170" r="9" fill="#e8a79a" opacity=".75"/>' +
       '<g class="eyeb"><circle cx="78" cy="140" r="10.5" fill="#0a1114"/><circle cx="74.5" cy="136" r="3.8" fill="#fff"/><circle cx="82" cy="144" r="1.8" fill="#fff" opacity=".7"/></g>' +
-      '<g class="ear"><rect x="100" y="116" width="42" height="88" rx="21" fill="#c8a45c"/><rect x="108" y="150" width="26" height="46" rx="13" fill="#b08d47" opacity=".5"/></g>' +
+      '<g class="ear"><rect x="100" y="116" width="42" height="88" rx="21" fill="#c9874c"/><rect x="108" y="150" width="26" height="46" rx="13" fill="#a96d3a" opacity=".5"/></g>' +
       '<path class="bark" d="M24 168L8 158M20 184L0 184M24 200L8 210" fill="none" stroke="#e0563f" stroke-width="4.5" stroke-linecap="round"/>' +
       '<path class="sniff" d="M34 204q-7 7 0 14M22 202q-7 7 0 14" fill="none" stroke="#efe7d6" stroke-width="3" stroke-linecap="round"/>' +
       "</g>" + (opts.mini ? "" : "</g>");
@@ -422,7 +422,7 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
         var a = eyes[i]; if (!ST[s]) return bot;
         if (a) {
           var lit = s !== "idle" && s !== "shut" && s !== "bored";
-          a.s = s; a.el.setAttribute("data-s", s); a.el.setAttribute("fill", lit ? ST[s].c : OFF); a.el.setAttribute("stroke", lit ? "#0a1114" : "#b7a983");
+          a.s = s; a.el.setAttribute("data-s", s); a.el.setAttribute("fill", lit ? ST[s].c : OFF); a.el.setAttribute("stroke", lit ? "#0a1114" : "#a96d3a");
         }
         if (!quiet) bot.face(s);
         return bot;
@@ -466,37 +466,66 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
     cam.position.set(0, 2.9, 10.6); cam.lookAt(0, 1.15, 0);
     scene.add(new T.HemisphereLight(0xfff6e0, 0x2a4048, 1));
     var sun = new T.DirectionalLight(0xffffff, .7); sun.position.set(3, 6, 6); scene.add(sun);
-    function mat(c, o) { var m = new T.MeshStandardMaterial({ color: c, roughness: .6, metalness: .05 }); if (o) for (var k in o) m[k] = o[k]; return m; }
-    var IV = mat(0xefe7d6), BR = mat(0xc8a45c, { metalness: .3, roughness: .45 }), BK = mat(0x0a1114, { roughness: .25 }), PK = mat(0xe98b86), RD = mat(0xe0563f), WH = new T.MeshBasicMaterial({ color: 0xffffff });
-    var dog = new T.Group(); scene.add(dog);
+    var rim = new T.DirectionalLight(0xffd7a0, .55); rim.position.set(-5, 4, -6); scene.add(rim);
+    /* soft matte fur, no metal: a puppy, not a toy robot */
+    function mat(c, o) { var m = new T.MeshStandardMaterial({ color: c, roughness: .92, metalness: 0 }); if (o) for (var k in o) m[k] = o[k]; return m; }
+    var FUR = mat(0xf3e5cc), CAR = mat(0xc9874c), DK = mat(0x93592f), WT = mat(0xfff8ec), BK = mat(0x140d0a, { roughness: .16 }), PK = mat(0xec8f8c, { roughness: .55 }),
+      RD = mat(0xe0563f), LN = mat(0x3b2a22), IV = mat(0xefe7d6, { roughness: .7 }), WH = new T.MeshBasicMaterial({ color: 0xffffff });
+    var V3 = T.Vector3, UP = new V3(0, 1, 0), dog = new T.Group(); scene.add(dog);
     function ball(r, m, x, y, z, sx, sy, sz, parent) { var g = new T.Mesh(new T.SphereGeometry(r, 30, 22), m); g.position.set(x, y, z); g.scale.set(sx || 1, sy || 1, sz || 1); (parent || dog).add(g); return g; }
-    ball(1, IV, 0, 1.2, 0, 1.3, .88, .9);
-    var legs = [[.72, .46], [.72, -.46], [-.72, .46], [-.72, -.46]].map(function (p) {
-      var g = new T.Group(); g.position.set(p[0], .95, p[1]); dog.add(g);
-      var c = new T.Mesh(new T.CylinderGeometry(.21, .2, .72, 18), IV); c.position.y = -.4; g.add(c);
-      ball(.25, BR, .06, -.8, 0, 1.2, .7, 1, g);
+    /* a patch of fur that sits on a ball's surface, centred on direction d */
+    function cap(par, r, th, d, m) { var g = new T.Mesh(new T.SphereGeometry(r, 28, 8, 0, Math.PI * 2, 0, th), m); g.quaternion.setFromUnitVectors(UP, d.clone().normalize()); par.add(g); return g; }
+    /* turn o so its +z points along n and its +y stays as close to up as it can */
+    function aim(o, n) { n = n.clone().normalize(); var x = new V3().crossVectors(UP, n).normalize(); o.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(x, new V3().crossVectors(n, x), n)); return o; }
+    var body = ball(1, FUR, 0, 1.15, 0, 1.18, .84, .86);
+    cap(body, 1.008, .7, new V3(1, -.45, 0), WT);
+    var legs = [[.64, .44], [.64, -.44], [-.64, .44], [-.64, -.44]].map(function (p) {
+      var g = new T.Group(); g.position.set(p[0], .9, p[1]); dog.add(g);
+      ball(.24, FUR, 0, -.34, 0, 1, 1.65, 1, g);
+      ball(.23, WT, .06, -.72, 0, 1.18, .78, 1.05, g);
       return g;
     });
-    var tail = new T.Group(); tail.position.set(-1.12, 1.5, 0); dog.add(tail);
-    var tc = new T.Mesh(new T.CylinderGeometry(.07, .15, .95, 14), IV); tc.position.y = .45; tail.add(tc); ball(.075, IV, 0, .93, 0, 1, 1, 1, tail);
-    var cg = new T.Group(); cg.position.set(.8, 1.52, 0); cg.rotation.z = .75; dog.add(cg);
-    var collar = new T.Mesh(new T.TorusGeometry(.52, .09, 12, 30), mat(0x8c6f36)); collar.rotation.y = Math.PI / 2; cg.add(collar);
-    var tagM = mat(0xe9dfc6), tag = ball(.12, tagM, 1.12, 1.02, 0);
-    var head = new T.Group(); head.position.set(.85, 1.6, 0); dog.add(head);
-    ball(.8, IV, .35, .35, 0, 1, .95, .95, head);
-    ball(.42, IV, 1.02, .1, 0, 1.15, .82, .95, head);
-    var nose = ball(.15, BK, 1.5, .18, 0, 1, 1, 1, head);
-    var eyes = [1, -1].map(function (s) { var e = ball(.14, BK, .98, .54, s * .46, .8, 1, 1, head); ball(.045, WH, .1, .07, s * .03, 1, 1, 1, e); return e; });
-    [1, -1].forEach(function (s) { ball(.17, mat(0xe8a79a), .86, .17, s * .62, .9, .75, .45, head); });
-    var ears = [1, -1].map(function (s) { var g = new T.Group(); g.position.set(.22, .8, s * .66); head.add(g); ball(.32, BR, 0, -.5, s * .12, .6, 1.5, .7, g); return g; });
-    var tongue = ball(.13, PK, 1.12, -.26, 0, 1, .45, .9, head);
+    var tail = new T.Group(); tail.position.set(-1.0, 1.42, 0); dog.add(tail);
+    var plume = ball(.15, CAR, .03, .4, 0, .95, 2.8, .95, tail); plume.rotation.z = -.12; cap(plume, .1515, .62, UP, WT);
+    var cg = new T.Group(); cg.position.set(.82, 1.55, 0); cg.rotation.z = .75; dog.add(cg);
+    var collar = new T.Mesh(new T.TorusGeometry(.5, .085, 12, 34), mat(0x34507c, { roughness: .6 })); collar.rotation.y = Math.PI / 2; cg.add(collar);
+    var tagM = mat(0xe9dfc6, { roughness: .35, metalness: .25 }), tag = new T.Mesh(new T.CylinderGeometry(.14, .14, .05, 26), tagM); tag.position.set(1.2, 1.03, 0); tag.rotation.z = 1.1; dog.add(tag);
+    var head = new T.Group(); head.position.set(.85, 1.62, 0); dog.add(head);
+    var HC = new V3(.32, .36, 0), HR = .86, HS = new V3(1, .94, .96), skull = ball(HR, FUR, HC.x, HC.y, HC.z, HS.x, HS.y, HS.z, head);
+    function onHead(x, y, z, k) { return new V3(x, y, z).normalize().multiplyScalar(HR * (k || 1)).multiply(HS).add(HC); }
+    var ED = [.8, .22, .5], BD = [.7, .5, .44];
+    cap(skull, HR * 1.006, .44, new V3(ED[0], ED[1], -ED[2]), CAR); cap(skull, HR * 1.009, .3, new V3(ED[0] - .12, ED[1] + .3, -ED[2]), CAR);
+    var eyes = [1, -1].map(function (s) {
+      var g = aim(new T.Group(), new V3(ED[0], ED[1], s * ED[2])); g.position.copy(onHead(ED[0], ED[1], s * ED[2], .97)); head.add(g);
+      ball(.19, BK, 0, 0, 0, .86, 1, .55, g); ball(.062, WH, -.05, .075, .09, 1, 1, 1, g); ball(.028, WH, .06, -.06, .095, 1, 1, 1, g);
+      return g;
+    });
+    var brows = [1, -1].map(function (s) { var g = aim(new T.Group(), new V3(BD[0], BD[1], s * BD[2])); g.position.copy(onHead(BD[0], BD[1], s * BD[2], .975)); head.add(g); ball(.07, DK, 0, 0, 0, 1.45, .62, .4, g); g.userData.y = g.position.y; return g; });
+    [1, -1].forEach(function (s) { var g = aim(new T.Group(), new V3(.62, -.1, s * .8)); g.position.copy(onHead(.62, -.1, s * .8, .99)); head.add(g); ball(.13, mat(0xf2a395), 0, 0, 0, 1.25, .8, .3, g); });
+    ball(.34, WT, 1.0, .1, 0, 1.15, .82, 1, head);
+    [1, -1].forEach(function (s) { ball(.27, WT, 1.12, -.02, s * .15, 1, .82, 1, head); });
+    var nose = new T.Group(); nose.position.set(1.4, .2, 0); head.add(nose);
+    ball(.15, BK, 0, 0, 0, .85, .72, 1.2, nose); ball(.038, WH, .07, .07, -.05, 1, 1, 1, nose);
+    [1, -1].forEach(function (s) { var gm = new T.TorusGeometry(.075, .017, 6, 14, Math.PI); gm.rotateZ(Math.PI); gm.rotateY(Math.PI / 2); var m = new T.Mesh(gm, LN); m.position.set(1.37, -.05, s * .075); head.add(m); });
+    var lip = new T.Mesh(new T.CylinderGeometry(.016, .016, .14, 6), LN); lip.position.set(1.39, .02, 0); head.add(lip);
+    var tongue = new T.Group(); tongue.position.set(1.3, -.17, 0); head.add(tongue); ball(.11, PK, 0, -.08, 0, .7, 1.15, 1, tongue);
+    var ears = [1, -1].map(function (s) {
+      var g = new T.Group(); g.position.set(.5, .9, s * .64); head.add(g);
+      var e = ball(.38, CAR, 0, -.46, 0, .64, 1.2, .24, g); e.rotation.z = .3;
+      return g;
+    });
     var bark = new T.Group(); bark.position.set(1.95, .25, 0); head.add(bark);
     [-.5, 0, .5].forEach(function (a) { var b = new T.Mesh(new T.BoxGeometry(.42, .08, .08), RD); b.rotation.z = a; b.position.set(Math.cos(a) * .1, Math.sin(a) * .5, 0); bark.add(b); });
-    var spotM = [0, 1, 2].map(function () { return mat(0xd6cab0, { roughness: .4 }); }), spotX = [.48, 0, -.48], spots = { "1": [], "-1": [] }, hits = [];
-    [1, -1].forEach(function (s) { spotX.forEach(function (x, i) {
-      var z = .9 * Math.sqrt(1 - (x / 1.3) * (x / 1.3)) + .005;
-      var d = new T.Mesh(new T.CylinderGeometry(.2, .2, .06, 26), spotM[i]); d.rotation.x = Math.PI / 2; d.position.set(x, 1.24, s * z); dog.add(d); spots[s].push(d);
-      var hm = new T.Mesh(new T.SphereGeometry(.3, 8, 8), new T.MeshBasicMaterial({ visible: false })); hm.position.copy(d.position); hm.userData.i = i; dog.add(hm); hits.push(hm);
+    /* the three spots are fur patches; each one is a few overlapping blobs so the edge is not a perfect circle */
+    var SPOT = "#c9874c", spotM = [0, 1, 2].map(function () { return mat(SPOT); }), spots = { "1": [], "-1": [] }, hits = [];
+    var SPX = [.46, 0, -.46], SPY = [.18, .27, .15], SPR = [.15, .17, .15];
+    [1, -1].forEach(function (s) { SPX.forEach(function (x, i) {
+      var d = new V3(x, SPY[i], s * Math.sqrt(1 - x * x - SPY[i] * SPY[i])).normalize();
+      cap(body, 1.01, SPR[i], d, spotM[i]);
+      cap(body, 1.013, SPR[i] * .62, d.clone().add(new V3(.07, .07, 0)).normalize(), spotM[i]);
+      cap(body, 1.016, SPR[i] * .52, d.clone().add(new V3(-.07, -.06, 0)).normalize(), spotM[i]);
+      var mk = new T.Object3D(); mk.position.copy(d); body.add(mk); spots[s].push(mk);
+      var hm = new T.Mesh(new T.SphereGeometry(.3, 8, 8), new T.MeshBasicMaterial({ visible: false })); hm.position.copy(d); hm.userData.i = i; body.add(hm); hits.push(hm);
     }); });
     var shadow = new T.Mesh(new T.CircleGeometry(1.5, 36), new T.MeshBasicMaterial({ color: 0, transparent: true, opacity: .32 })); shadow.rotation.x = -Math.PI / 2; shadow.position.y = .01; shadow.scale.set(1.15, .8, 1); scene.add(shadow);
     var paper = new T.Group(); scene.add(paper);
@@ -504,7 +533,7 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
     var lineM = mat(0xa3977c); [[-.08, -.1, .6], [-.2, .1, .36]].forEach(function (l) { var b = new T.Mesh(new T.BoxGeometry(l[2], .02, .07), lineM); b.position.set(l[0], .03, l[1]); paper.add(b); });
     paper.position.set(-2.5, .03, 1.3); paper.rotation.y = .35;
 
-    var V = [], active = null, cur = { x: null, y: 0, w: 480 }, yaw = 3.75, ph = 0, bump = 0, tprev = 0, blinkAt = 3, moving = 0, side = -1;
+    var V = [], active = null, cur = { x: null, y: 0, w: 480 }, yaw = 3.75, ph = 0, bump = 0, tprev = 0, blinkAt = 3, moving = 0, side = -1, tilt = 0, bw = 0;
     var f = { lift: 6, eye: 1, ear: 0, amp: 8, spd: 3, base: 0, tph: 0 }, RAD = Math.PI / 180;
     function center(el) { var b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }
     function proj(o) { var p = o.getWorldPosition(new T.Vector3()).project(cam), b = cv.getBoundingClientRect(); return { x: b.left + (p.x + 1) / 2 * b.width, y: b.top + (1 - p.y) / 2 * b.height }; }
@@ -563,17 +592,22 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
       head.rotation.z = (f.lift * 1.1 + sn) * RAD;
       var fresh = t - ptr.t < 4 && ptr.x >= 0, lookX = fresh ? clamp((ptr.x - (cur.x - scrollX)) / 500, -1, 1) : 0;
       head.rotation.y = (side < 0 ? 1 : -1) * (sniff ? .1 : .42) + lookX * .25 * (run ? 0 : 1);
+      var cb = cv.getBoundingClientRect(), over = fresh && !run && ptr.x > cb.left && ptr.x < cb.right && ptr.y > cb.top && ptr.y < cb.bottom;
+      tilt += ((over && !reduce ? .26 : 0) - tilt) * Math.min(1, dt * 5);
+      head.rotation.x = tilt * (side < 0 ? -1 : 1);
+      body.scale.y = .84 * (1 + (reduce ? 0 : Math.sin(t * (best.s === "ok" ? 9 : 2.4)) * .018 * (1 - moving)));
       eyes[0].scale.y = eyes[1].scale.y = f.eye;
+      bw += ((run ? 0 : m.bw || 0) - bw) * r; brows[0].position.y = brows[0].userData.y + bw; brows[1].position.y = brows[1].userData.y + bw;
       var flap = Math.sin(ph * 1) * .5 * moving + (sniff ? Math.sin(t * 16 + 1) * .08 : 0);
-      ears[0].rotation.x = f.ear * RAD - Math.abs(flap); ears[1].rotation.x = -f.ear * RAD + Math.abs(flap);
+      ears[0].rotation.x = -.2 + f.ear * .6 * RAD - Math.abs(flap); ears[1].rotation.x = .2 - f.ear * .6 * RAD + Math.abs(flap);
       tail.rotation.z = (28 + f.base * 1.2) * RAD; tail.rotation.x = reduce ? 0 : Math.sin(f.tph) * f.amp * 2.2 * RAD;
       nose.scale.setScalar(1 + (sniff && !reduce ? Math.sin(t * 30) * .1 : 0));
-      tongue.visible = !run && best.s === "ok"; bark.visible = !run && best.s === "crash";
+      tongue.visible = !run && best.s === "ok"; tongue.scale.y = 1 + (reduce ? 0 : Math.sin(t * 9) * .1); bark.visible = !run && best.s === "crash";
       var fc = ST[best.s].c; tagM.color.set(fc); lineM.color.set(best.s === "idle" || best.s === "shut" || best.s === "bored" ? "#a3977c" : fc);
       for (var i = 0; i < 3; i++) {
         var s = best.eyes[i].s, lit = s !== "idle" && s !== "shut" && s !== "bored", mm = spotM[i];
-        mm.color.set(lit ? ST[s].c : "#d6cab0"); mm.emissive.set(lit ? ST[s].c : "#000000");
-        mm.emissiveIntensity = lit ? (s === "run" ? .2 + Math.abs(Math.sin(t * 7)) * .5 : .35) : 0;
+        mm.color.set(lit ? ST[s].c : SPOT); mm.emissive.set(lit ? ST[s].c : "#000000");
+        mm.emissiveIntensity = lit ? (s === "run" ? .08 + Math.abs(Math.sin(t * 7)) * .3 : .16) : 0;
       }
       rn.render(scene, cam);
     }
