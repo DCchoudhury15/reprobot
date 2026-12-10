@@ -514,3 +514,80 @@ func TestE2EClang(t *testing.T) {
 	}
 	wantState(t, check(t, u.RepoDir, cache, u.Fix, ub), result.NotReproduced)
 }
+
+// buildReprobot builds cmd/reprobot into a new dir outside the source tree.
+func buildReprobot(t *testing.T, cgo string) string {
+	t.Helper()
+	root, err := findModRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "reprobot")
+	cmd := exec.Command("go", "build", "-o", bin, "./cmd/reprobot/")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "CGO_ENABLED="+cgo)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+// reprobotRun runs "reprobot run" from a dir outside the source tree, as
+// someone who installed it would.
+func reprobotRun(t *testing.T, bin string, args ...string) (string, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, append([]string{"run"}, args...)...)
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return string(out), code
+}
+
+// A static reprobot is its own crash check: it works outside the source
+// tree and builds nothing with go build.
+func TestE2EStaticReprobotIsItsOwnCrashCheck(t *testing.T) {
+	bin := buildReprobot(t, "0")
+	repo := testutil.NewTinyparseRepo(t)
+	cache := t.TempDir()
+	projectPath, reproPath := testutil.WriteInputs(t, repo.RepoDir, repo.Vuln)
+	out, code := reprobotRun(t, bin, "--project", projectPath, "--cache", cache, reproPath)
+	if code != 0 || !strings.Contains(out, "REPRODUCED_AS_CLAIMED") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	entries, err := os.ReadDir(filepath.Join(cache, "bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "reprobot-") || entries[0].Name() == "reprobot-watch" {
+		t.Errorf("cache bin dir holds %v, want one copy of reprobot", entries)
+	}
+
+	// On the fix commit the copy sees no crash.
+	projectPath, reproPath = testutil.WriteInputs(t, repo.RepoDir, repo.Fix)
+	out, code = reprobotRun(t, bin, "--project", projectPath, "--cache", cache, reproPath)
+	if code != 1 || !strings.Contains(out, "NOT_REPRODUCED") {
+		t.Fatalf("fix commit: exit %d:\n%s", code, out)
+	}
+}
+
+// A reprobot that links libc cannot be its own crash check, and outside
+// the source tree it cannot build one, so it says how to install it.
+func TestE2EDynamicReprobotOutsideTheTreeSaysHowToInstall(t *testing.T) {
+	if _, err := exec.LookPath("gcc"); err != nil {
+		t.Skip("no C compiler for a cgo build")
+	}
+	bin := buildReprobot(t, "1")
+	repo := testutil.NewTinyparseRepo(t)
+	projectPath, reproPath := testutil.WriteInputs(t, repo.RepoDir, repo.Vuln)
+	out, code := reprobotRun(t, bin, "--project", projectPath, "--cache", t.TempDir(), reproPath)
+	if code != 3 || !strings.Contains(out, "CGO_ENABLED=0 go install") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}

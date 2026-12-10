@@ -142,9 +142,12 @@ Full results: [libxml2](eval/libxml2/RESULTS.md), [jq](eval/jq/RESULTS.md), [cur
 Needs Go 1.26, git and Docker.
 
 ```sh
-go install github.com/DCchoudhury15/reprobot/cmd/reprobot@latest
+CGO_ENABLED=0 go install github.com/DCchoudhury15/reprobot/cmd/reprobot@latest
 reprobot run --project project.yaml path/to/repro.yaml
 ```
+
+`CGO_ENABLED=0` gives a static binary. It is also the crash check inside
+every run container, so it works from any directory.
 
 Try it on `testdata/fixtures/tinyparse`. Exit codes: `0` reproduced as
 claimed, `1` any other verdict, `2` usage error, `3` infrastructure error.

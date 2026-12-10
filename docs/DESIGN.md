@@ -140,9 +140,13 @@ echoed. It does matter when the input is a program, such as a script for an
 interpreter: the script can read the options, write a fake report into the
 secret dir and exit with the secret code.
 
-So every run starts under `reprobot-watch` (`cmd/reprobot-watch`,
-`internal/watch`), a small static binary mounted read-only into the run
-container as PID 1. It starts the command as a ptrace child and stops each
+So every run starts under `reprobot-watch` (`internal/watch`), a static
+binary mounted read-only into the run container as PID 1. A static
+`reprobot` is its own watcher: a copy of it, named after the hash of its
+content, is mounted at `/reprobot-watch`, and `reprobot` started under that
+name runs the watcher. A `reprobot` that links libc is built from the source
+tree instead (`cmd/reprobot-watch`), because a dynamic binary needs the
+image's libc to match. It starts the command as a ptrace child and stops each
 thread of the program as it exits. A sanitizer ends a process from its own
 runtime: `__sanitizer::internal__exit` calls `exit_group` with the exitcode.
 At the exit stop the watcher reads the registers and the memory map and
