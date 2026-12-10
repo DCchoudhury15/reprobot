@@ -488,13 +488,25 @@ func TestWorkerBisect(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := newReport(t, st, "p", "/d/plain")
-	start(t, &worker.Worker{Store: st, Run: run, Path: path, ProjectsDir: "/p", CacheDir: "/c",
+	var warmed []string
+	warm := func(_ context.Context, o runner.Options) func() {
+		mu.Lock()
+		warmed = append(warmed, o.Commit)
+		mu.Unlock()
+		return func() {}
+	}
+	start(t, &worker.Worker{Store: st, Run: run, Path: path, Warm: warm, ProjectsDir: "/p", CacheDir: "/c",
 		Lease: 10 * time.Second, PollInterval: 20 * time.Millisecond, SignKey: priv})
 	for _, r := range []uuid.UUID{id, plain} {
 		waitFor(t, 15*time.Second, "job done", func() bool { return getReport(t, st, r).JobState == store.JobDone })
 	}
 
 	mu.Lock()
+	// The bisect builds its next commits ahead, starting with the first
+	// pick (commit 3, the middle of commits 1 to 7).
+	if len(warmed) == 0 || warmed[0] != sha(3) {
+		t.Errorf("built ahead %q", warmed)
+	}
 	if len(paths) != 1 || paths[0] != "/p/p.yaml v1.0 "+sha(7) {
 		t.Errorf("path calls %q", paths)
 	}

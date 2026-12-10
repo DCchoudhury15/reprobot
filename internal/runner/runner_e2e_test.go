@@ -407,7 +407,7 @@ func TestE2EBisect(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantState(t, before, result.ReproducedAsClaimed)
-	b, err := Bisect(ctx, Run, CommitPath, o, before, h.Commits[0])
+	b, err := Bisect(ctx, Run, CommitPath, Warm, o, before, h.Commits[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,11 +434,11 @@ func TestE2EBisect(t *testing.T) {
 	}
 
 	// The good commit must be on the main line before the report commit.
-	b, err = Bisect(ctx, Run, CommitPath, o, before, bad)
+	b, err = Bisect(ctx, Run, CommitPath, nil, o, before, bad)
 	if err != nil || b.Bisect != result.NoAnswer || !strings.Contains(b.Reason, "is the report commit") {
 		t.Errorf("good == bad: %+v, %v", b, err)
 	}
-	b, err = Bisect(ctx, Run, CommitPath, o, before, "v404")
+	b, err = Bisect(ctx, Run, CommitPath, nil, o, before, "v404")
 	if err != nil || b.Bisect != result.NoAnswer || !strings.Contains(b.Reason, "does not exist") {
 		t.Errorf("unknown good commit: %+v, %v", b, err)
 	}

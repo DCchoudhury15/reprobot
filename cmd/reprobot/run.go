@@ -117,7 +117,7 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer, f run
 		return fixMain(ctx, a, key, opts, res, stdout, stderr, run)
 	}
 	if a.bisect != "" {
-		return bisectMain(ctx, a, key, opts, res, stdout, stderr, run, path)
+		return bisectMain(ctx, a, key, opts, res, stdout, stderr, run, path, f.warm)
 	}
 	switch {
 	case key != nil:
@@ -218,8 +218,8 @@ func fixMain(ctx context.Context, a runArgs, key ed25519.PrivateKey, opts runner
 
 // bisectMain finds the first commit with the crash and prints the bisect.
 // With a key it prints the bisect as a signed envelope.
-func bisectMain(ctx context.Context, a runArgs, key ed25519.PrivateKey, opts runner.Options, before *result.Result, stdout, stderr io.Writer, run func(context.Context, runner.Options) (*result.Result, error), path runner.PathFunc) int {
-	b, err := runner.Bisect(ctx, run, path, opts, before, a.bisect)
+func bisectMain(ctx context.Context, a runArgs, key ed25519.PrivateKey, opts runner.Options, before *result.Result, stdout, stderr io.Writer, run func(context.Context, runner.Options) (*result.Result, error), path runner.PathFunc, warm runner.WarmFunc) int {
+	b, err := runner.Bisect(ctx, run, path, warm, opts, before, a.bisect)
 	if err != nil {
 		fmt.Fprintf(stderr, "reprobot run: %v\n", err)
 		return exitInfra

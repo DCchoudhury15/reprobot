@@ -158,7 +158,7 @@ func (w *Worker) process(ctx context.Context, owner string, job *store.Job) {
 		if path == nil {
 			path = runner.CommitPath
 		}
-		bisect, err = runner.Bisect(runCtx, w.Run, path, opts, res, job.GoodCommit)
+		bisect, err = runner.Bisect(runCtx, w.Run, path, w.Warm, opts, res, job.GoodCommit)
 	}
 	leaseLost := errors.Is(context.Cause(runCtx), store.ErrLeaseLost)
 	cancel(nil)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,7 +66,7 @@ func (h *history) path(_ context.Context, _ Options, good, bad string) (string, 
 func (h *history) bisect(t *testing.T) *result.Bisect {
 	t.Helper()
 	before := &result.Result{State: result.ReproducedAsClaimed, Crash: bisectCrash, Inputs: result.Inputs{Commit: sha(h.n - 1)}}
-	b, err := Bisect(context.Background(), h.run, h.path, Options{}, before, "v1.0")
+	b, err := Bisect(context.Background(), h.run, h.path, nil, Options{}, before, "v1.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestBisectCannotStart(t *testing.T) {
 		{"crash on the good commit", &history{n: 10, firstBad: 0}, report(), "v1.0", "already on the good commit", 1},
 		{"good commit does not build", &history{n: 10, firstBad: 5, answers: map[int]result.State{0: result.BuildFailed}}, report(), "v1.0", "gave no answer", 1},
 	} {
-		b, err := Bisect(ctx, c.h.run, c.h.path, Options{}, c.before, c.good)
+		b, err := Bisect(ctx, c.h.run, c.h.path, nil, Options{}, c.before, c.good)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -219,7 +220,7 @@ func TestBisectCannotStart(t *testing.T) {
 		return "", nil, fmt.Errorf("%w: not an ancestor", source.ErrBadRange)
 	}
 	h := &history{n: 10, firstBad: 5}
-	if b, err := Bisect(ctx, h.run, badRange, Options{}, report(), "v1.0"); err != nil || b.Bisect != result.NoAnswer || !strings.Contains(b.Reason, "not an ancestor") {
+	if b, err := Bisect(ctx, h.run, badRange, nil, Options{}, report(), "v1.0"); err != nil || b.Bisect != result.NoAnswer || !strings.Contains(b.Reason, "not an ancestor") {
 		t.Errorf("bad range: %v %v", b, err)
 	}
 }
@@ -231,7 +232,7 @@ func TestBisectInfraErrors(t *testing.T) {
 	failPath := func(context.Context, Options, string, string) (string, []string, error) {
 		return "", nil, errors.New("disk full")
 	}
-	if _, err := Bisect(ctx, h.run, failPath, Options{}, report, "v1.0"); err == nil {
+	if _, err := Bisect(ctx, h.run, failPath, nil, Options{}, report, "v1.0"); err == nil {
 		t.Error("path error was not returned")
 	}
 	calls := 0
@@ -242,11 +243,11 @@ func TestBisectInfraErrors(t *testing.T) {
 		}
 		return h.run(ctx, o)
 	}
-	if _, err := Bisect(ctx, failRun, h.path, Options{}, report, "v1.0"); err == nil || !strings.Contains(err.Error(), "docker down") {
+	if _, err := Bisect(ctx, failRun, h.path, nil, Options{}, report, "v1.0"); err == nil || !strings.Contains(err.Error(), "docker down") {
 		t.Errorf("run error: %v", err)
 	}
 	nilRun := func(context.Context, Options) (*result.Result, error) { return nil, nil }
-	if _, err := Bisect(ctx, nilRun, h.path, Options{}, report, "v1.0"); err == nil {
+	if _, err := Bisect(ctx, nilRun, h.path, nil, Options{}, report, "v1.0"); err == nil {
 		t.Error("nil result was not an error")
 	}
 }
@@ -272,5 +273,111 @@ func TestPick(t *testing.T) {
 		if got := pick(c.lo, c.hi, s); got != c.want {
 			t.Errorf("pick(%d, %d, %v) = %d, want %d", c.lo, c.hi, c.skipped, got, c.want)
 		}
+	}
+}
+
+// aheadLog is a fake WarmFunc that records the builds started ahead.
+type aheadLog struct {
+	h       *history
+	started []int        // commit indexes, in order
+	active  map[int]bool // started and not stopped
+	most    int          // most active at once
+	stops   int
+}
+
+func (a *aheadLog) warm(_ context.Context, o Options) func() {
+	i := index(o.Commit)
+	a.started = append(a.started, i)
+	a.active[i] = true
+	a.most = max(a.most, len(a.active))
+	stopped := false
+	return func() {
+		if !stopped {
+			stopped = true
+			a.stops++
+			delete(a.active, i)
+		}
+	}
+}
+
+func TestBisectBuildsAhead(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		h    func() *history
+	}{
+		{"short", func() *history { return &history{n: 10, firstBad: 5} }},
+		{"long", func() *history { return &history{n: 1000, firstBad: 377} }},
+		{"bug in the report commit", func() *history { return &history{n: 50, firstBad: 49} }},
+		{"bug right after good", func() *history { return &history{n: 50, firstBad: 1} }},
+		{"two commits", func() *history { return &history{n: 2, firstBad: 1} }},
+		{"skips", func() *history {
+			return &history{n: 40, firstBad: 21, answers: map[int]result.State{19: result.BuildFailed, 20: result.BuildFailed, 22: result.Timeout}}
+		}},
+		{"stops after the most runs", func() *history {
+			h := &history{n: 1000, firstBad: 999, answers: map[int]result.State{}}
+			for i := 1; i < 999; i++ {
+				h.answers[i] = result.BuildFailed
+			}
+			return h
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			plain := c.h()
+			want := plain.bisect(t)
+
+			h := c.h()
+			a := &aheadLog{h: h, active: map[int]bool{}}
+			before := &result.Result{State: result.ReproducedAsClaimed, Crash: bisectCrash, Inputs: result.Inputs{Commit: sha(h.n - 1)}}
+			var warmedBeforeRun []bool
+			run := func(ctx context.Context, o Options) (*result.Result, error) {
+				i := index(o.Commit)
+				warmedBeforeRun = append(warmedBeforeRun, a.active[i])
+				for j := range a.active {
+					if j <= 0 || j >= h.n-1 {
+						t.Errorf("building commit %d ahead, outside the range", j)
+					}
+					if slices.Contains(h.ran, j) {
+						t.Errorf("still building commit %d ahead, which already ran", j)
+					}
+				}
+				return h.run(ctx, o)
+			}
+			got, err := Bisect(context.Background(), run, h.path, a.warm, Options{}, before, "v1.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Same verdict and same commits run as without building ahead.
+			if got.Bisect != want.Bisect || got.FirstBad != want.FirstBad || got.LastGood != want.LastGood || got.Reason != want.Reason {
+				t.Errorf("with builds ahead: %s %q; without: %s %q", got.Bisect, got.Reason, want.Bisect, want.Reason)
+			}
+			if fmt.Sprint(h.ran) != fmt.Sprint(plain.ran) {
+				t.Errorf("ran %v, without builds ahead %v", h.ran, plain.ran)
+			}
+			// Every build ahead is stopped, none twice, at most three at
+			// once (the commit running and its two next picks).
+			if len(a.active) != 0 || a.stops != len(a.started) {
+				t.Errorf("%d builds ahead still going, %d stopped of %d", len(a.active), a.stops, len(a.started))
+			}
+			if a.most > 3 {
+				t.Errorf("%d builds ahead at once", a.most)
+			}
+			seen := map[int]bool{}
+			for _, i := range a.started {
+				if seen[i] {
+					t.Errorf("commit %d built ahead twice", i)
+				}
+				seen[i] = true
+			}
+			// Without skips, every commit after the good one was built
+			// ahead before it ran.
+			if len(c.h().answers) == 0 {
+				for k, ok := range warmedBeforeRun[1:] {
+					if !ok {
+						t.Errorf("run %d (commit %d) was not built ahead", k+1, h.ran[k+1])
+					}
+				}
+			}
+		})
 	}
 }

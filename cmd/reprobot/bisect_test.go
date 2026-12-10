@@ -51,9 +51,18 @@ func fakeBisect() (func(context.Context, runner.Options) (*result.Result, error)
 
 func TestRunBisect(t *testing.T) {
 	run, path := fakeBisect()
+	var warmed []string
+	warm := func(_ context.Context, o runner.Options) func() {
+		warmed = append(warmed, o.Commit)
+		return func() {}
+	}
 	var out, errOut bytes.Buffer
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "r"}, &out, &errOut, runFuncs{run: run, path: path}); code != exitAsClaimed {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "r"}, &out, &errOut, runFuncs{run: run, path: path, warm: warm}); code != exitAsClaimed {
 		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	// The bisect builds its next commits ahead.
+	if len(warmed) == 0 || warmed[0] != fakeSHA(4) {
+		t.Errorf("built ahead %q, want the first pick %s first", warmed, fakeSHA(4))
 	}
 	for _, want := range []string{"bisect:    FOUND", "first bad: " + fakeSHA(6), "last good: " + fakeSHA(5), fakeSHA(0)[:12] + "  good"} {
 		if !strings.Contains(out.String(), want) {

@@ -16,6 +16,10 @@ import (
 // build stops here and gives a RANGE.
 const MaxBisectRuns = 24
 
+// maxAhead is the most builds a bisect runs ahead at once: the commit
+// that runs and the two the next step may pick.
+const maxAhead = 3
+
 // PathFunc returns the full sha of good and the commits after it up to
 // and including bad, oldest first. An error that wraps source.ErrBadRange
 // or source.ErrUnknownRef is bad input; any other is an infrastructure
@@ -47,7 +51,13 @@ func CommitPath(ctx context.Context, o Options, good, bad string) (string, []str
 // on good, then halves the first-parent history, stepping around commits
 // that give no answer. An error is an infrastructure error. run is Run and
 // path is CommitPath, or fakes in tests.
-func Bisect(ctx context.Context, run func(context.Context, Options) (*result.Result, error), path PathFunc, o Options, before *result.Result, good string) (*result.Bisect, error) {
+//
+// warm, when not nil, builds ahead: while one commit runs, the two commits
+// the next step may pick (one if this commit is good, one if it is bad)
+// are built in the background, at most maxAhead at once. A build whose
+// commit no step will pick any more is stopped. Most steps then find their build done, so a bisect takes about
+// half the builds' time. The verdict does not change.
+func Bisect(ctx context.Context, run func(context.Context, Options) (*result.Result, error), path PathFunc, warm WarmFunc, o Options, before *result.Result, good string) (*result.Bisect, error) {
 	b := &result.Bisect{GoodCommit: good, Report: before, Bisect: result.NoAnswer}
 	if !before.Reproduced() {
 		b.Reason = fmt.Sprintf("the report does not reproduce on its own commit (%s), so there is nothing to look for", before.State)
@@ -72,6 +82,34 @@ func Bisect(ctx context.Context, run func(context.Context, Options) (*result.Res
 	}
 	b.Commits = len(commits)
 
+	// Builds started ahead, by commit index, and how to stop them.
+	ahead := map[int]func(){}
+	defer func() {
+		for _, stop := range ahead {
+			stop()
+		}
+	}()
+	buildAhead := func(idx ...int) {
+		for _, i := range idx {
+			if warm == nil || i < 0 || ahead[i] != nil || len(ahead) >= maxAhead {
+				continue
+			}
+			wo := o
+			wo.Commit = commits[i]
+			ahead[i] = warm(ctx, wo)
+		}
+	}
+	// keepAhead stops the builds of commits that no step will pick: those
+	// not between lo and hi, and those that gave no answer.
+	keepAhead := func(lo, hi int, skipped map[int]bool) {
+		for i, stop := range ahead {
+			if i <= lo || i >= hi || skipped[i] {
+				stop()
+				delete(ahead, i)
+			}
+		}
+	}
+
 	step := func(sha string) (string, error) {
 		o.Commit = sha
 		r, err := run(ctx, o)
@@ -90,6 +128,15 @@ func Bisect(ctx context.Context, run func(context.Context, Options) (*result.Res
 		return v, nil
 	}
 
+	// next is the commit a step would pick between lo and hi, or -1.
+	next := func(lo, hi int, skipped map[int]bool) int {
+		if hi-lo <= 1 {
+			return -1
+		}
+		return pick(lo, hi, skipped)
+	}
+	// The first pick is built while the good commit runs.
+	buildAhead(next(-1, len(commits)-1, nil))
 	switch v, err := step(goodSHA); {
 	case err != nil:
 		return nil, err
@@ -115,6 +162,7 @@ func Bisect(ctx context.Context, run func(context.Context, Options) (*result.Res
 			break
 		}
 		runs++
+		buildAhead(next(i, hi, skipped), next(lo, i, skipped))
 		v, err := step(commits[i])
 		if err != nil {
 			return nil, err
@@ -127,6 +175,7 @@ func Bisect(ctx context.Context, run func(context.Context, Options) (*result.Res
 		default:
 			skipped[i] = true
 		}
+		keepAhead(lo, hi, skipped)
 	}
 	b.FirstBad = commits[hi]
 	b.LastGood = goodSHA
