@@ -87,9 +87,11 @@ func TestSymbolAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The verdict writer, a function that is never inlined.
+	const want = "github.com/DCchoudhury15/reprobot/internal/watch.write"
 	var fn elf.Symbol
 	for _, s := range syms {
-		if s.Name == "main.write" {
+		if s.Name == want {
 			fn = s
 		}
 	}
@@ -100,13 +102,13 @@ func TestSymbolAt(t *testing.T) {
 		}
 	}
 	if fn.Name == "" || text == nil {
-		t.Fatal("no main.write or no code segment")
+		t.Fatalf("no %s or no code segment", want)
 	}
 	const base = 0x7f0000000000
 	m := Mapping{Start: base, End: base + text.Filesz, Offset: text.Off, Perms: "r-xp", Path: bin}
 	addr := base + (fn.Value - text.Vaddr) + 4
-	if name, err := symbolAt(&m, addr, elf.Open); err != nil || name != "main.write" {
-		t.Errorf("symbolAt = %q, %v; want main.write", name, err)
+	if name, err := symbolAt(&m, addr, elf.Open); err != nil || name != want {
+		t.Errorf("symbolAt = %q, %v; want %s", name, err, want)
 	}
 	if name, err := symbolAt(&m, base+text.Filesz+0x1000, elf.Open); err == nil {
 		t.Errorf("an address past the segment gave %q", name)
