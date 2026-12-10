@@ -144,6 +144,10 @@ func parseRuntimes(out []byte) (string, error) {
 }
 
 // Run starts one fresh container, waits for it, and always removes it.
+//
+// It talks to the Docker Engine API on its unix socket when it can (see
+// engineFor), and drives the docker command otherwise. Both do the same;
+// the API saves starting four docker processes per container.
 func Run(ctx context.Context, s Spec) (Outcome, error) {
 	rt, err := Runtime(ctx)
 	if err != nil {
@@ -153,10 +157,22 @@ func Run(ctx context.Context, s Spec) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
+	if e := engineFor(); e != nil {
+		cfg, err := createConfig(s, rt)
+		if err != nil {
+			return Outcome{}, err
+		}
+		return e.run(ctx, s, cfg, name)
+	}
 	args, err := createArgs(s, name, rt)
 	if err != nil {
 		return Outcome{}, err
 	}
+	return runCLI(ctx, s, args, name)
+}
+
+// runCLI is Run with the docker command.
+func runCLI(ctx context.Context, s Spec, args []string, name string) (Outcome, error) {
 	out := Outcome{Container: name}
 
 	// Remove the container on every path, also when ctx is cancelled.
@@ -172,7 +188,7 @@ func Run(ctx context.Context, s Spec) (Outcome, error) {
 	// above had run, and it would be left behind. Create is quick, so it
 	// gets its own bound and ctx is checked once it returns.
 	cctx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	_, err = docker(cctx, args...)
+	_, err := docker(cctx, args...)
 	cancelCreate()
 	if err != nil {
 		return out, fmt.Errorf("create container: %w", err)
@@ -267,31 +283,69 @@ func inspectState(ctx context.Context, name string) (containerState, error) {
 	return st, nil
 }
 
+// resolve checks s and fills in the defaults of zero fields. Both ways of
+// creating a container start from its answer.
+func resolve(s Spec) (Spec, []string, error) {
+	if s.Image == "" || strings.HasPrefix(s.Image, "-") {
+		return s, nil, fmt.Errorf("sandbox: bad image %q", s.Image)
+	}
+	if len(s.Cmd) == 0 {
+		return s, nil, errors.New("sandbox: empty command")
+	}
+	if s.TmpfsMB <= 0 {
+		s.TmpfsMB = DefaultTmpfsMB
+	}
+	if s.PidsLimit <= 0 {
+		s.PidsLimit = DefaultPidsLimit
+	}
+	if s.MemoryMB <= 0 {
+		s.MemoryMB = DefaultMemoryMB
+	}
+	if s.CPUs <= 0 {
+		s.CPUs = DefaultCPUs
+	}
+	keys := make([]string, 0, len(s.Env))
+	for k := range s.Env {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return s, nil, fmt.Errorf("sandbox: bad env name %q", k)
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if s.WorkDir != "" && !filepath.IsAbs(s.WorkDir) {
+		return s, nil, fmt.Errorf("sandbox: workdir %q is not absolute", s.WorkDir)
+	}
+	for _, m := range s.Mounts {
+		// A relative -v source names a docker volume, a missing one is
+		// created by the daemon, and ":" splits the -v value.
+		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Target) ||
+			strings.Contains(m.Source, ":") || strings.Contains(m.Target, ":") {
+			return s, nil, fmt.Errorf("sandbox: bad mount %q -> %q", m.Source, m.Target)
+		}
+		if _, err := os.Stat(m.Source); err != nil {
+			return s, nil, fmt.Errorf("sandbox: mount source: %w", err)
+		}
+	}
+	return s, keys, nil
+}
+
+// bind is the -v value (and the API's Binds entry) of one mount.
+func bind(m Mount) string {
+	v := m.Source + ":" + m.Target
+	if m.ReadOnly {
+		v += ":ro"
+	}
+	return v
+}
+
 // createArgs builds the docker create command line. Values are passed in
 // --flag=value form so no value can be read as a flag.
 func createArgs(s Spec, name, runtime string) ([]string, error) {
-	if s.Image == "" || strings.HasPrefix(s.Image, "-") {
-		return nil, fmt.Errorf("sandbox: bad image %q", s.Image)
+	s, keys, err := resolve(s)
+	if err != nil {
+		return nil, err
 	}
-	if len(s.Cmd) == 0 {
-		return nil, errors.New("sandbox: empty command")
-	}
-	tmpfs := s.TmpfsMB
-	if tmpfs <= 0 {
-		tmpfs = DefaultTmpfsMB
-	}
-	pids := s.PidsLimit
-	if pids <= 0 {
-		pids = DefaultPidsLimit
-	}
-	mem := s.MemoryMB
-	if mem <= 0 {
-		mem = DefaultMemoryMB
-	}
-	cpus := s.CPUs
-	if cpus <= 0 {
-		cpus = DefaultCPUs
-	}
+	tmpfs, pids, mem, cpus := s.TmpfsMB, s.PidsLimit, s.MemoryMB, s.CPUs
 
 	args := []string{"create",
 		"--name=" + name,
@@ -321,38 +375,14 @@ func createArgs(s Spec, name, runtime string) ([]string, error) {
 	if runtime == "runsc" {
 		args = append(args, "--runtime=runsc")
 	}
-	keys := make([]string, 0, len(s.Env))
-	for k := range s.Env {
-		if k == "" || strings.ContainsAny(k, "=\x00") {
-			return nil, fmt.Errorf("sandbox: bad env name %q", k)
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	for _, k := range keys {
 		args = append(args, "--env="+k+"="+s.Env[k])
 	}
 	if s.WorkDir != "" {
-		if !filepath.IsAbs(s.WorkDir) {
-			return nil, fmt.Errorf("sandbox: workdir %q is not absolute", s.WorkDir)
-		}
 		args = append(args, "--workdir="+s.WorkDir)
 	}
 	for _, m := range s.Mounts {
-		// A relative -v source names a docker volume, a missing one is
-		// created by the daemon, and ":" splits the -v value.
-		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Target) ||
-			strings.Contains(m.Source, ":") || strings.Contains(m.Target, ":") {
-			return nil, fmt.Errorf("sandbox: bad mount %q -> %q", m.Source, m.Target)
-		}
-		if _, err := os.Stat(m.Source); err != nil {
-			return nil, fmt.Errorf("sandbox: mount source: %w", err)
-		}
-		v := m.Source + ":" + m.Target
-		if m.ReadOnly {
-			v += ":ro"
-		}
-		args = append(args, "--volume="+v)
+		args = append(args, "--volume="+bind(m))
 	}
 	args = append(args, s.Image)
 	args = append(args, s.Cmd...)

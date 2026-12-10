@@ -29,6 +29,8 @@ jobs:
           docker pull -q postgres:18-alpine
       - name: Unit and database tests
         run: go test -count=1 ./...
+      - name: Sandbox tests through the docker command
+        run: REPROBOT_DOCKER_CLI=1 go test -count=1 ./internal/sandbox/
       - name: End-to-end tests (real sanitizer builds in the sandbox)
         run: go test -count=1 -tags e2e ./internal/runner/
       - name: No containers left behind
