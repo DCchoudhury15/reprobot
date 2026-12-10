@@ -476,6 +476,18 @@ func TestPickDigest(t *testing.T) {
 	}
 }
 
+func TestImageRef(t *testing.T) {
+	for ref, ok := range map[string]bool{
+		"gcc:15": true, "alpine:3.21": true, "ghcr.io/org/img:v1": true,
+		"localhost:5000/x/y@sha256:" + strings.Repeat("a", 64): true,
+		"": false, "-x": false, "a b": false, "a?x=1": false, "a#b": false, "../../info": false, "a/../../x": false, "a..b": false,
+	} {
+		if got := validRef(ref); got != ok {
+			t.Errorf("validRef(%q) = %v, want %v", ref, got, ok)
+		}
+	}
+}
+
 func TestImageDigest(t *testing.T) {
 	requireDocker(t)
 	got, err := ImageDigest(context.Background(), testImage)

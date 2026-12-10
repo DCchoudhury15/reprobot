@@ -14,9 +14,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +127,13 @@ func Runtime(ctx context.Context) (string, error) {
 }
 
 func lookupRuntime(ctx context.Context) (string, error) {
+	if e := engineFor(); e != nil {
+		var info struct{ Runtimes json.RawMessage }
+		if _, err := e.do(ctx, http.MethodGet, "/info", nil, &info); err != nil {
+			return "", err
+		}
+		return parseRuntimes(info.Runtimes)
+	}
 	out, err := docker(ctx, "info", "--format", "{{json .Runtimes}}")
 	if err != nil {
 		return "", err
@@ -408,6 +417,15 @@ func ImageDigest(ctx context.Context, image string) (string, error) {
 	return pickDigest(image, info.RepoDigests, info.ID), nil
 }
 
+// imageRef is what an image reference may hold: a name, a tag and a digest.
+var imageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]*$`)
+
+// validRef says whether image can go into an API path as it is: only
+// reference characters, and no ".." that would climb out of /images/.
+func validRef(image string) bool {
+	return imageRef.MatchString(image) && !strings.Contains(image, "..")
+}
+
 type imageInfo struct {
 	ID          string `json:"Id"`
 	RepoDigests []string
@@ -415,6 +433,15 @@ type imageInfo struct {
 
 func inspectImage(ctx context.Context, image string) (imageInfo, error) {
 	var info imageInfo
+	if e := engineFor(); e != nil {
+		if !validRef(image) {
+			return info, fmt.Errorf("sandbox: bad image %q", image)
+		}
+		// The image name goes into the path as it is; the API reads
+		// everything up to /json as the name, slashes included.
+		_, err := e.do(ctx, http.MethodGet, "/images/"+image+"/json", nil, &info)
+		return info, err
+	}
 	b, err := docker(ctx, "image", "inspect", "--format", "{{json .}}", image)
 	if err != nil {
 		return info, err
