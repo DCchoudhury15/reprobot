@@ -79,7 +79,11 @@ reprobot worker \
 - `--projects` holds one `<project>.yaml` per project. The file name is the
   project id: lowercase letters, digits, `.`, `_` and `-`, at most 64
   characters.
-- `--cache` defaults to `DATA/cache`.
+- `--cache` defaults to `DATA/cache`. Temp files that a killed worker
+  leaves there are removed by the next run once they are a day old.
+- `--concurrency` jobs run at the same time, and each runs its proof of
+  concept several times at once (`--parallel`, see the design doc). On a
+  small machine set `--parallel 1`.
 - Both commands apply the database migrations at start. An advisory lock
   makes it safe to start several processes at once.
 - Workers read reports from the paths the server stored, so `serve` and all

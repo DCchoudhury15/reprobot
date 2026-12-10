@@ -43,7 +43,8 @@ tells you whether it really crashed.
 - **The maintainers** write one `project.yaml`: the repo, the build image and
   the sanitizer builds.
 - **Each run** gets no network, a read-only filesystem, no Linux capabilities,
-  and CPU, memory and time limits. `repeat` is 5 by default.
+  and CPU, memory and time limits. `repeat` is 5 by default, and several runs
+  go at the same time (`--parallel N` to choose).
 
 <details>
 <summary><b>What a reporter sends</b> (a real libxml2 CVE)</summary>
@@ -134,7 +135,8 @@ vulnerable commit, then again on the fix commit. Only the commit changes.
 
 Nine fake reports, including a pasted sanitizer report that `xmllint` echoes
 back on stderr, all give 🟢 `NOT_REPRODUCED`. A build takes about 30 seconds
-and a check on a cached build 1 to 2 seconds.
+and a check on a cached build about a second, since the runs go at the same
+time.
 Full results: [libxml2](eval/libxml2/RESULTS.md), [jq](eval/jq/RESULTS.md), [curl](eval/curl/RESULTS.md), [PCRE2](eval/pcre2/RESULTS.md) · [how the eval works](eval/README.md)
 
 ## Quick start
@@ -164,6 +166,9 @@ reprobot run --project project.yaml --fix 71c2ab5 repro.yaml
 fix:       FIXED
 reason:    crashed on c9a5156, no crash on 71c2ab5
 ```
+
+The fix commit is built while the report runs, so the check takes about one
+build, not two (jq: 60 s before, 31 s now).
 
 `FIXED` means it crashed on the report commit and not on the fix.
 `NOT_FIXED` means it still crashes there. `CANNOT_TELL` means one side gave
@@ -199,7 +204,9 @@ report commit; a commit that does not build, times out or crashes another
 way is skipped. `FOUND` names the exact commit. `RANGE` means skipped
 commits hide it, and gives the last good and first bad commit around them.
 `CANNOT_TELL` means the bisect could not start, for example the crash is
-already on GOOD. The exit code is `0` only for `FOUND`. The service does the
+already on GOOD. While one commit runs, the two it may try next are built,
+so most steps find their build ready (jq, 10 steps: 345 s before, 240 s
+now). The exit code is `0` only for `FOUND`. The service does the
 same with a `good_commit` field.
 
 ## Run it as a service

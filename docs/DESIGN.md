@@ -76,9 +76,19 @@ limits:
 3. **Build.** Cache key = sha256 of project id, commit, profile name, profile
    content and image digest. On a hit, reuse the outputs. On a miss, build in
    a sandbox with no network. The source is fetched before the build starts.
+   A build that fails is remembered for 10 minutes in the process, so a fix
+   check or a bisect that asks for it again does not build it twice. A build
+   that hit its time or memory limit is not remembered: it may pass when the
+   machine is less busy.
 4. **Run.** Every run gets a fresh sandbox: no network, read-only root,
    tmpfs for scratch, CPU, memory, pid and time limits, all capabilities
-   dropped, no new privileges. Run `repeat` times.
+   dropped, no new privileges. Run `repeat` times. Several runs go at the
+   same time, since each has its own container and report channel: by
+   default enough to use half the CPUs at the project's CPU limit, no more
+   than fit in free memory at its memory limit, and one at a time on a
+   machine with 2 or 3 CPUs (`--parallel N` sets it). Half, so busy runs
+   are not pushed into their time limit. Runs that use loopback servers go
+   one after another.
 5. **Analyze.** Parse the sanitizer report (ASan, UBSan) from the report
    channel described below, never from stdout or stderr. Build a crash
    signature from the crash kind and the top 3 frames that belong to the
@@ -240,6 +250,12 @@ part of what is signed, so a signed fix check can never pass as a signed
 result or the other way round. It holds both runs, so it can be checked on
 its own.
 
+While the report runs on its own commit, the fix commit is built in the
+background, so the fix run usually finds its build in the cache and the
+check takes about one build instead of two. If the report does not
+reproduce, that build is stopped. Machines with fewer than 4 CPUs build
+nothing ahead, so the runs keep their CPUs.
+
 ## Bisect
 
 `reprobot run --bisect GOOD` finds the first commit with the crash. It
@@ -270,6 +286,13 @@ verdict:
 means skips are left between the last good and the first bad commit, so it
 is one of those. A bisect stops after 24 runs past GOOD (a long stretch of
 commits that do not build) with `RANGE` too.
+
+A bisect builds ahead. While one commit runs, the two commits the next step
+may pick (one if this commit is good, one if it is bad) are built in the
+background, so most steps find their build done and a bisect takes about
+half the build time. At most three builds go at once, and a build whose
+commit no step will pick any more is stopped. The verdict and the commits
+that run are the same as without building ahead.
 
 In the service a report can carry a `good_commit`. The bisect runs in the
 same job as the report, and a signed bisect has its own payload type
