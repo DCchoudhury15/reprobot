@@ -253,6 +253,34 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 	return done(state, reason)
 }
 
+// Prepare fetches the commit of o and builds it, as Run would, without
+// running anything. A later Run of the same commit then finds the build in
+// the cache, or waits for this build to finish. A report that Run would
+// not build (bad input, a claim that is not a crash) builds nothing.
+func Prepare(ctx context.Context, o Options) error {
+	return prepare(ctx, o, realDeps())
+}
+
+func prepare(ctx context.Context, o Options, d deps) error {
+	if o.CacheDir == "" {
+		return errors.New("runner: no cache dir")
+	}
+	cacheDir, err := filepath.Abs(o.CacheDir)
+	if err != nil {
+		return fmt.Errorf("runner: %w", err)
+	}
+	in, err := loadInputs(o, d)
+	if err != nil || in.repro.Claim.Sanitizer == "none" {
+		return err
+	}
+	mirror, sha, err := d.resolve(ctx, cacheDir, in.project.Repo, in.repro.Commit)
+	if err != nil {
+		return err
+	}
+	_, err = d.build(ctx, cacheDir, in.project, in.repro.Profile, sha, mirror)
+	return err
+}
+
 type inputs struct {
 	repro   *spec.Reproducer
 	project *spec.Project

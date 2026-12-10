@@ -52,6 +52,9 @@ type Worker struct {
 	SignKey ed25519.PrivateKey
 	// Path finds the commits of a bisect; default runner.CommitPath.
 	Path runner.PathFunc
+	// Warm, when set, builds the fix commit of a fix check while the
+	// report runs on its own commit (runner.Warm).
+	Warm runner.WarmFunc
 }
 
 // Serve runs the loops until ctx is cancelled and all of them have
@@ -131,6 +134,12 @@ func (w *Worker) process(ctx context.Context, owner string, job *store.Job) {
 		CacheDir:    w.CacheDir,
 		Parallel:    w.Parallel,
 	}
+	stopWarm := func() {}
+	if job.FixCommit != "" && w.Warm != nil {
+		fo := opts
+		fo.Commit = job.FixCommit
+		stopWarm = w.Warm(runCtx, fo)
+	}
 	res, err := w.Run(runCtx, opts)
 	// A fix check runs in the same job and lease. If the fix run fails,
 	// the whole job is retried; the report run is cheap again thanks to
@@ -139,6 +148,7 @@ func (w *Worker) process(ctx context.Context, owner string, job *store.Job) {
 	if err == nil && res != nil && job.FixCommit != "" {
 		fix, err = runner.CheckFix(runCtx, w.Run, opts, res, job.FixCommit)
 	}
+	stopWarm()
 	// A bisect also runs in the same job; the heartbeat keeps the lease
 	// for as long as it takes. Builds are cached per commit, so a retry
 	// runs again quickly up to where it stopped.

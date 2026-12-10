@@ -69,7 +69,7 @@ func TestExitCodeForEveryState(t *testing.T) {
 			return &result.Result{State: state, Reason: "r"}, nil
 		}
 		var out, errOut bytes.Buffer
-		code := runMain(context.Background(), []string{"--project", "p.yaml", "--cache", "/c", "--parallel", "2", "r.yaml"}, &out, &errOut, fake, nil)
+		code := runMain(context.Background(), []string{"--project", "p.yaml", "--cache", "/c", "--parallel", "2", "r.yaml"}, &out, &errOut, runFuncs{run: fake})
 		if code != want {
 			t.Errorf("%s: exit %d, want %d", state, code, want)
 		}
@@ -89,7 +89,7 @@ func TestRunMainErrors(t *testing.T) {
 		return nil, errors.New("docker: cannot connect")
 	}
 	var out, errOut bytes.Buffer
-	if code := runMain(context.Background(), []string{"r.yaml"}, &out, &errOut, fake, nil); code != exitUsage {
+	if code := runMain(context.Background(), []string{"r.yaml"}, &out, &errOut, runFuncs{run: fake}); code != exitUsage {
 		t.Errorf("usage error: exit %d, want %d", code, exitUsage)
 	}
 	if called {
@@ -100,7 +100,7 @@ func TestRunMainErrors(t *testing.T) {
 	}
 
 	errOut.Reset()
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "r"}, &out, &errOut, fake, nil); code != exitInfra {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "r"}, &out, &errOut, runFuncs{run: fake}); code != exitInfra {
 		t.Errorf("infrastructure error: exit %d, want %d", code, exitInfra)
 	}
 	if !strings.Contains(errOut.String(), "docker: cannot connect") {
@@ -122,7 +122,7 @@ func TestDefaultCacheDir(t *testing.T) {
 	} {
 		t.Setenv("XDG_CACHE_HOME", xdg)
 		var out, errOut bytes.Buffer
-		runMain(context.Background(), []string{"--project", "p", "r"}, &out, &errOut, fake, nil)
+		runMain(context.Background(), []string{"--project", "p", "r"}, &out, &errOut, runFuncs{run: fake})
 		if got.CacheDir != want {
 			t.Errorf("XDG_CACHE_HOME=%q: cache %q, want %q", xdg, got.CacheDir, want)
 		}
@@ -190,7 +190,7 @@ func TestJSONOutput(t *testing.T) {
 	want := sampleResult()
 	var out, errOut bytes.Buffer
 	fake := func(context.Context, runner.Options) (*result.Result, error) { return want, nil }
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--json", "r"}, &out, &errOut, fake, nil); code != 0 {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--json", "r"}, &out, &errOut, runFuncs{run: fake}); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	var got result.Result
@@ -224,8 +224,14 @@ func TestRunFix(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []runner.Options
+			var events []string
+			warm := func(_ context.Context, o runner.Options) func() {
+				events = append(events, "warm "+o.Commit)
+				return func() { events = append(events, "stop") }
+			}
 			fake := func(_ context.Context, o runner.Options) (*result.Result, error) {
 				got = append(got, o)
+				events = append(events, "run "+o.Commit)
 				if o.Commit == "" {
 					return &result.Result{State: tt.before, Crash: crash, Inputs: result.Inputs{Commit: "aaaaaaaaaa"}}, nil
 				}
@@ -236,7 +242,7 @@ func TestRunFix(t *testing.T) {
 				args = append(args, "--json")
 			}
 			var out, errOut bytes.Buffer
-			code := runMain(context.Background(), append(args, "r"), &out, &errOut, fake, nil)
+			code := runMain(context.Background(), append(args, "r"), &out, &errOut, runFuncs{run: fake, warm: warm})
 			if code != tt.wantCode {
 				t.Errorf("exit %d, want %d (stderr %q)", code, tt.wantCode, errOut.String())
 			}
@@ -245,6 +251,15 @@ func TestRunFix(t *testing.T) {
 			}
 			if got[0].Commit != "" {
 				t.Errorf("first run used commit %q, want the report's", got[0].Commit)
+			}
+			// The fix commit is built while the report runs, and the
+			// build is stopped at the end.
+			want := "warm bbbbbbb, run , run bbbbbbb, stop"
+			if tt.wantRuns == 1 {
+				want = "warm bbbbbbb, run , stop"
+			}
+			if got := strings.Join(events, ", "); got != want {
+				t.Errorf("events %s, want %s", got, want)
 			}
 			if tt.wantRuns == 2 && got[1] != (runner.Options{ProjectPath: "p", ReproPath: "r", CacheDir: "/c", Commit: "bbbbbbb"}) {
 				t.Errorf("fix run options %+v", got[1])
@@ -277,7 +292,7 @@ func TestRunFix(t *testing.T) {
 		return &result.Result{State: result.ReproducedAsClaimed}, nil
 	}
 	var out, errOut bytes.Buffer
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--fix", "b", "r"}, &out, &errOut, fake, nil); code != exitInfra {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--fix", "b", "r"}, &out, &errOut, runFuncs{run: fake}); code != exitInfra {
 		t.Errorf("fix run infrastructure error: exit %d, want %d", code, exitInfra)
 	}
 }

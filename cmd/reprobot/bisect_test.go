@@ -52,7 +52,7 @@ func fakeBisect() (func(context.Context, runner.Options) (*result.Result, error)
 func TestRunBisect(t *testing.T) {
 	run, path := fakeBisect()
 	var out, errOut bytes.Buffer
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "r"}, &out, &errOut, run, path); code != exitAsClaimed {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "r"}, &out, &errOut, runFuncs{run: run, path: path}); code != exitAsClaimed {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	for _, want := range []string{"bisect:    FOUND", "first bad: " + fakeSHA(6), "last good: " + fakeSHA(5), fakeSHA(0)[:12] + "  good"} {
@@ -62,7 +62,7 @@ func TestRunBisect(t *testing.T) {
 	}
 
 	out.Reset()
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "--json", "r"}, &out, &errOut, run, path); code != exitAsClaimed {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "--json", "r"}, &out, &errOut, runFuncs{run: run, path: path}); code != exitAsClaimed {
 		t.Fatalf("json exit %d", code)
 	}
 	var b result.Bisect
@@ -72,14 +72,14 @@ func TestRunBisect(t *testing.T) {
 
 	// An unknown good commit is a verdict, not an infrastructure error.
 	out.Reset()
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v9", "r"}, &out, &errOut, run, path); code != exitVerdict || !strings.Contains(out.String(), "CANNOT_TELL") {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v9", "r"}, &out, &errOut, runFuncs{run: run, path: path}); code != exitVerdict || !strings.Contains(out.String(), "CANNOT_TELL") {
 		t.Errorf("unknown good commit: exit %d\n%s", code, out.String())
 	}
 
 	// --fix and --bisect do not go together.
 	ran := false
 	never := func(context.Context, runner.Options) (*result.Result, error) { ran = true; return nil, nil }
-	if code := runMain(context.Background(), []string{"--project", "p", "--fix", "b", "--bisect", "v1.0", "r"}, &out, &errOut, never, path); code != exitUsage || ran {
+	if code := runMain(context.Background(), []string{"--project", "p", "--fix", "b", "--bisect", "v1.0", "r"}, &out, &errOut, runFuncs{run: never, path: path}); code != exitUsage || ran {
 		t.Errorf("--fix with --bisect: exit %d, ran %v", code, ran)
 	}
 }
@@ -90,7 +90,7 @@ func TestSignedBisectVerify(t *testing.T) {
 	key, pub := filepath.Join(dir, "signing.key"), filepath.Join(dir, "signing.pub")
 	run, path := fakeBisect()
 	var out, errOut bytes.Buffer
-	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "--sign-key", key, "r"}, &out, &errOut, run, path); code != exitAsClaimed {
+	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--bisect", "v1.0", "--sign-key", key, "r"}, &out, &errOut, runFuncs{run: run, path: path}); code != exitAsClaimed {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	env, err := sign.Decode(out.Bytes())

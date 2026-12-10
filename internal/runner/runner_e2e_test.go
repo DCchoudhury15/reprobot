@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,60 @@ func TestE2EFixCheck(t *testing.T) {
 	}
 	if state, reason := result.CheckFix(before, at(f.Revert)); state != result.NotFixed {
 		t.Errorf("revert commit: %s (%s), want NOT_FIXED", state, reason)
+	}
+}
+
+// The fix commit built by Warm while the report runs is the build the fix
+// run uses: same cache key, a cache hit, and the same verdict.
+func TestE2EFixCommitIsBuiltAhead(t *testing.T) {
+	if runtime.NumCPU() < warmMinCPUs {
+		t.Skipf("Warm builds nothing on %d CPUs", runtime.NumCPU())
+	}
+	f := testutil.NewTinyparseRepo(t)
+	cache := t.TempDir()
+	projectPath, reproPath := testutil.WriteInputs(t, f.RepoDir, f.Vuln)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	o := Options{ProjectPath: projectPath, ReproPath: reproPath, CacheDir: cache}
+	fo := o
+	fo.Commit = f.Fix
+	stop := Warm(ctx, fo)
+	defer stop()
+	before, err := Run(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, before, result.ReproducedAsClaimed)
+	builds := func() int {
+		entries, _ := os.ReadDir(filepath.Join(cache, "builds"))
+		n := 0
+		for _, e := range entries {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				n++
+			}
+		}
+		return n
+	}
+	// On a busy machine the report run can end before the build ahead has
+	// even taken its lock; then the fix run would build the commit itself
+	// and say nothing about Warm. Wait for the build ahead to land.
+	for deadline := time.Now().Add(5 * time.Minute); builds() < 2; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fix commit was not built ahead: %d builds in the cache", builds())
+		}
+	}
+	fc, err := CheckFix(ctx, Run, o, before, f.Fix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fc.Fix != result.Fixed || fc.FixRun == nil {
+		t.Fatalf("fix check: %s (%s)", fc.Fix, fc.Reason)
+	}
+	if !fc.FixRun.BuildCacheHit {
+		t.Errorf("the fix run built the fix commit again (key %s)", fc.FixRun.Inputs.BuildCacheKey)
+	}
+	if n := builds(); n != 2 {
+		t.Errorf("%d builds in the cache, want 2", n)
 	}
 }
 

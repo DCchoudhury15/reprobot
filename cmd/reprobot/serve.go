@@ -245,6 +245,7 @@ func workerCmd(args []string) int {
 	w := &worker.Worker{
 		Store:        st,
 		Run:          runner.Run,
+		Warm:         runner.Warm,
 		ProjectsDir:  projects,
 		CacheDir:     cache,
 		Concurrency:  *concurrency,

@@ -344,11 +344,23 @@ func TestWorkerFixCheck(t *testing.T) {
 	crash := &result.Crash{Kind: "heap-buffer-overflow", Signature: "A"}
 	var mu sync.Mutex
 	commits := map[string][]string{} // repro path -> commits run, "" = the report's own
+	events := map[string][]string{}  // repro path -> warm, run and stop in order
 	failFixOnce := map[string]bool{"/d/flaky-infra/repro.yaml": true}
+	warm := func(_ context.Context, o runner.Options) func() {
+		mu.Lock()
+		defer mu.Unlock()
+		events[o.ReproPath] = append(events[o.ReproPath], "warm "+o.Commit)
+		return func() {
+			mu.Lock()
+			defer mu.Unlock()
+			events[o.ReproPath] = append(events[o.ReproPath], "stop")
+		}
+	}
 	run := func(ctx context.Context, o runner.Options) (*result.Result, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		commits[o.ReproPath] = append(commits[o.ReproPath], o.Commit)
+		events[o.ReproPath] = append(events[o.ReproPath], "run "+o.Commit)
 		if o.Commit == "" {
 			state := result.ReproducedAsClaimed
 			if strings.Contains(o.ReproPath, "no-repro") {
@@ -370,7 +382,7 @@ func TestWorkerFixCheck(t *testing.T) {
 		return id
 	}
 	fixed, noRepro, flakyInfra := create("/d/fixed"), create("/d/no-repro"), create("/d/flaky-infra")
-	start(t, &worker.Worker{Store: st, Run: run, ProjectsDir: "/p", CacheDir: "/c",
+	start(t, &worker.Worker{Store: st, Run: run, Warm: warm, ProjectsDir: "/p", CacheDir: "/c",
 		Lease: 10 * time.Second, PollInterval: 20 * time.Millisecond, SignKey: priv})
 	for _, id := range []uuid.UUID{fixed, noRepro, flakyInfra} {
 		waitFor(t, 15*time.Second, "job done", func() bool { return getReport(t, st, id).JobState == store.JobDone })
@@ -384,6 +396,14 @@ func TestWorkerFixCheck(t *testing.T) {
 	}
 	if got := commits["/d/no-repro/repro.yaml"]; len(got) != 1 {
 		t.Errorf("no-repro: commits run %q, want only the report's", got)
+	}
+	// The fix commit was built while the report ran, and the build was
+	// stopped at the end.
+	if got, want := strings.Join(events["/d/fixed/repro.yaml"], ", "), "warm bbbbbbb, run , run bbbbbbb, stop"; got != want {
+		t.Errorf("fixed: %s, want %s", got, want)
+	}
+	if got, want := strings.Join(events["/d/no-repro/repro.yaml"], ", "), "warm bbbbbbb, run , stop"; got != want {
+		t.Errorf("no-repro: %s, want %s", got, want)
 	}
 	// An infrastructure error on the fix run retries the whole job.
 	if got := commits["/d/flaky-infra/repro.yaml"]; len(got) != 4 {

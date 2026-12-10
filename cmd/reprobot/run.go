@@ -63,10 +63,19 @@ type runArgs struct {
 func runCmd(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runMain(ctx, args, os.Stdout, os.Stderr, runner.Run, runner.CommitPath)
+	return runMain(ctx, args, os.Stdout, os.Stderr, runFuncs{run: runner.Run, path: runner.CommitPath, warm: runner.Warm})
 }
 
-func runMain(ctx context.Context, args []string, stdout, stderr io.Writer, run func(context.Context, runner.Options) (*result.Result, error), path runner.PathFunc) int {
+// runFuncs are the runner calls runMain makes. Tests swap them for fakes;
+// a nil warm builds nothing ahead of time.
+type runFuncs struct {
+	run  func(context.Context, runner.Options) (*result.Result, error)
+	path runner.PathFunc
+	warm runner.WarmFunc
+}
+
+func runMain(ctx context.Context, args []string, stdout, stderr io.Writer, f runFuncs) int {
+	run, path := f.run, f.path
 	a, err := parseRunArgs(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(stdout, runUsage)
@@ -91,6 +100,14 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer, run f
 		}
 	}
 	opts := runner.Options{ProjectPath: a.project, ReproPath: a.repro, CacheDir: a.cache, Parallel: a.parallel}
+	// Build the fix commit while the report runs on its own commit.
+	stopWarm := func() {}
+	if a.fix != "" && f.warm != nil {
+		fo := opts
+		fo.Commit = a.fix
+		stopWarm = f.warm(ctx, fo)
+	}
+	defer stopWarm()
 	res, err := run(ctx, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "reprobot run: %v\n", err)

@@ -1277,3 +1277,80 @@ func TestMemAvailable(t *testing.T) {
 		t.Errorf("memAvailableMB = %d", mb)
 	}
 }
+
+func TestPrepareBuildsWithoutRunning(t *testing.T) {
+	f := newFake(t)
+	f.commit = "v2.0"
+	o := Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Commit: "v2.0"}
+	if err := prepare(context.Background(), o, f.deps()); err != nil {
+		t.Fatal(err)
+	}
+	if f.called("resolve") != 1 || f.called("build") != 1 {
+		t.Errorf("calls %v, want one resolve and one build", f.calls)
+	}
+	for _, c := range []string{"claimCheck", "runtime", "watchBin", "sandboxRun"} {
+		if f.called(c) != 0 {
+			t.Errorf("prepare called %s: %v", c, f.calls)
+		}
+	}
+
+	// A failed build is the error.
+	f = newFake(t)
+	f.buildErr = build.ErrBuildFailed
+	o.ReproPath, o.CacheDir, o.Commit = f.reproPath, f.cacheDir, ""
+	if err := prepare(context.Background(), o, f.deps()); !errors.Is(err, build.ErrBuildFailed) {
+		t.Errorf("err = %v", err)
+	}
+
+	// Nothing is built for a claim that is not a crash or for bad input.
+	f = newFake(t)
+	f.repro.Claim = spec.Claim{Sanitizer: "none"}
+	o.ReproPath, o.CacheDir = f.reproPath, f.cacheDir
+	if err := prepare(context.Background(), o, f.deps()); err != nil || f.called("build") != 0 || f.called("resolve") != 0 {
+		t.Errorf("out of scope: %v, calls %v", err, f.calls)
+	}
+	f = newFake(t)
+	f.loadProjectErr = errors.New("bad project")
+	o.ReproPath, o.CacheDir = f.reproPath, f.cacheDir
+	if err := prepare(context.Background(), o, f.deps()); err == nil || f.called("build") != 0 {
+		t.Errorf("bad input: %v, calls %v", err, f.calls)
+	}
+}
+
+func TestWarm(t *testing.T) {
+	o := Options{ProjectPath: "p", ReproPath: "r", CacheDir: "/c", Commit: "fix"}
+
+	// Too few CPUs: nothing is built.
+	called := false
+	stop := warm(context.Background(), o, warmMinCPUs-1, func(context.Context, Options) error {
+		called = true
+		return nil
+	})
+	stop()
+	if called {
+		t.Error("built on a small machine")
+	}
+
+	// Stop cancels a build that is still going and waits for it.
+	started, ended := make(chan Options, 1), make(chan struct{})
+	stop = warm(context.Background(), o, warmMinCPUs, func(ctx context.Context, got Options) error {
+		started <- got
+		<-ctx.Done()
+		close(ended)
+		return ctx.Err()
+	})
+	if got := <-started; got != o {
+		t.Errorf("prepared %+v, want %+v", got, o)
+	}
+	stop()
+	select {
+	case <-ended:
+	default:
+		t.Fatal("stop returned before the build ended")
+	}
+	stop() // a second stop does nothing
+
+	// A build that ends on its own leaves stop with nothing to do.
+	stop = warm(context.Background(), o, warmMinCPUs, func(context.Context, Options) error { return errors.New("no") })
+	stop()
+}

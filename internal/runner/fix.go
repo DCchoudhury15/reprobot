@@ -3,9 +3,47 @@ package runner
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"sync"
 
 	"github.com/DCchoudhury15/reprobot/internal/result"
 )
+
+// WarmFunc starts building the commit of o (o.Commit) in the background,
+// so a later run of it finds the build in the cache. stop ends the build if
+// it is still going and waits for it; calling it again does nothing.
+type WarmFunc func(ctx context.Context, o Options) (stop func())
+
+// warmMinCPUs is the fewest CPUs on which Warm builds anything. With fewer,
+// a second build would slow down the runs and could push them into their
+// time limit.
+const warmMinCPUs = 4
+
+// Warm is the real WarmFunc: it runs Prepare in the background. Errors are
+// dropped; the run that needs the commit meets them again. It does nothing
+// on a machine with fewer than warmMinCPUs CPUs.
+func Warm(ctx context.Context, o Options) (stop func()) {
+	return warm(ctx, o, runtime.NumCPU(), Prepare)
+}
+
+func warm(ctx context.Context, o Options, cpus int, prepare func(context.Context, Options) error) (stop func()) {
+	if cpus < warmMinCPUs {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = prepare(ctx, o)
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
 
 // CheckFix runs the report again on fixCommit, when before (the run on the
 // report's own commit) reproduced, and returns the fix check. The fix
