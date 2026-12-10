@@ -8,7 +8,8 @@
 //	builds/<key>.lock  flock that serializes builds of one key
 //
 // An entry is built in a temp dir and renamed into place in one step, so a
-// crash mid-build never leaves a half entry. Failed builds are not cached.
+// crash mid-build never leaves a half entry. Failed builds are not cached
+// on disk; a Builder with a FailureTTL remembers them in memory for a while.
 package build
 
 import (
@@ -25,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +42,13 @@ var ErrBuildFailed = errors.New("build failed")
 // Builder builds in a sandbox and caches outputs under CacheDir.
 type Builder struct {
 	CacheDir string
+
+	// FailureTTL, when set, gives a build that failed the same failure
+	// again for this long, in this process, without building it again.
+	// Only a build that ran to its end counts (an exit code other than 0,
+	// or a missing output): a build that hit the time or memory limit may
+	// pass when the machine is less busy.
+	FailureTTL time.Duration
 
 	// run starts the build sandbox; nil means sandbox.Run. Tests use it to
 	// count containers.
@@ -165,6 +174,9 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	if isDone(entry) {
 		return hit, nil
 	}
+	if f, ok := recentFailure(key, b.FailureTTL); ok {
+		return f.out, f.err
+	}
 
 	work, err := os.MkdirTemp(buildsDir, ".tmp-"+key[:16]+"-")
 	if err != nil {
@@ -189,7 +201,7 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	case res.StartError != "":
 		return out, fmt.Errorf("%w: %s", ErrBuildFailed, res.StartError)
 	case res.ExitCode != 0:
-		return out, fmt.Errorf("%w: exit code %d", ErrBuildFailed, res.ExitCode)
+		return b.fail(out, fmt.Errorf("%w: exit code %d", ErrBuildFailed, res.ExitCode))
 	}
 
 	stage := filepath.Join(work, "entry")
@@ -205,7 +217,7 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 		return Output{}, err
 	}
 	if err := copyOutputs(srcDir, binDir, prof.Outputs); err != nil {
-		return out, fmt.Errorf("%w: %v", ErrBuildFailed, err)
+		return b.fail(out, fmt.Errorf("%w: %v", ErrBuildFailed, err))
 	}
 	if err := os.WriteFile(filepath.Join(stage, "done"), []byte(key+"\n"), 0o644); err != nil {
 		return Output{}, err
@@ -220,6 +232,53 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	}
 	out.BinDir = hit.BinDir
 	return out, nil
+}
+
+// failures holds recent build failures by cache key, for FailureTTL.
+var failures = struct {
+	sync.Mutex
+	m map[string]failure
+}{m: map[string]failure{}}
+
+type failure struct {
+	out Output
+	err error
+	at  time.Time
+}
+
+// fail remembers a failed build when the builder has a FailureTTL, and
+// returns it.
+func (b *Builder) fail(out Output, err error) (Output, error) {
+	if b.FailureTTL <= 0 {
+		return out, err
+	}
+	failures.Lock()
+	defer failures.Unlock()
+	now := time.Now()
+	for k, f := range failures.m {
+		if now.Sub(f.at) >= maxFailureTTL {
+			delete(failures.m, k)
+		}
+	}
+	failures.m[out.Key] = failure{out: out, err: err, at: now}
+	return out, err
+}
+
+// maxFailureTTL bounds how long any failure stays in memory.
+const maxFailureTTL = time.Hour
+
+// recentFailure returns the failure of key if it is younger than ttl.
+func recentFailure(key string, ttl time.Duration) (failure, bool) {
+	if ttl <= 0 {
+		return failure{}, false
+	}
+	failures.Lock()
+	defer failures.Unlock()
+	f, ok := failures.m[key]
+	if !ok || time.Since(f.at) >= min(ttl, maxFailureTTL) {
+		return failure{}, false
+	}
+	return f, true
 }
 
 func (b *Builder) runner() func(context.Context, sandbox.Spec) (sandbox.Outcome, error) {

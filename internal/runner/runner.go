@@ -81,6 +81,11 @@ const (
 	sanitizerExits   = 57 // exit codes 64 to 120
 )
 
+// BuildFailureTTL is how long a build that failed gives the same failure
+// without building again. A fix check or a bisect may build a commit ahead
+// of time and then ask for it again; a broken commit is built only once.
+const BuildFailureTTL = 10 * time.Minute
+
 // deps are the calls Run makes into other packages. Tests swap them for fakes.
 type deps struct {
 	loadReproducer func(path string) (*spec.Reproducer, error)
@@ -110,7 +115,7 @@ func realDeps() deps {
 		resolve:        source.Resolve,
 		claimCheck:     claimcheck.Check,
 		build: func(ctx context.Context, cacheDir string, p *spec.Project, profile, sha, mirrorDir string) (build.Output, error) {
-			b := build.Builder{CacheDir: cacheDir}
+			b := build.Builder{CacheDir: cacheDir, FailureTTL: BuildFailureTTL}
 			return b.Build(ctx, p, profile, sha, mirrorDir)
 		},
 		runtime:    sandbox.Runtime,

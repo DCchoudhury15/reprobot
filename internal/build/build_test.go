@@ -251,6 +251,73 @@ func TestBuildFailureIsNotCached(t *testing.T) {
 	assertNoTempEntries(t, b.CacheDir)
 }
 
+// With a FailureTTL a build that failed is not built again for a while,
+// and gives the same failure and log.
+func TestBuildFailureIsRemembered(t *testing.T) {
+	requireDocker(t)
+	t.Parallel()
+	b, runs := countingBuilder(t)
+	b.FailureTTL = 2 * time.Second
+	prof := spec.Profile{Build: "echo fatal-remembered >&2; exit 4", Outputs: []string{"tinyparse"}}
+	f := testutil.NewTinyparseRepo(t)
+	p := tinyparseProject(t, f.RepoDir)
+	p.Profiles["test"] = prof
+	mirror, sha := resolve(t, b.CacheDir, f.RepoDir, f.Vuln)
+	build := func() (Output, error) { return b.Build(context.Background(), p, "test", sha, mirror) }
+
+	first, err1 := build()
+	second, err2 := build()
+	if !errors.Is(err2, ErrBuildFailed) || err2.Error() != err1.Error() || second != first {
+		t.Fatalf("second build: %+v, %v; first %+v, %v", second, err2, first, err1)
+	}
+	if !strings.Contains(second.LogTail, "fatal-remembered") {
+		t.Errorf("LogTail = %q", second.LogTail)
+	}
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("%d builds ran, want 1", got)
+	}
+
+	// Another profile is another key and builds.
+	p.Profiles["other"] = spec.Profile{Build: "exit 5", Outputs: []string{"tinyparse"}}
+	if _, err := b.Build(context.Background(), p, "other", sha, mirror); !errors.Is(err, ErrBuildFailed) || runs.Load() != 2 {
+		t.Fatalf("other profile: %v after %d builds", err, runs.Load())
+	}
+
+	// A builder without a TTL builds again, and so does one after the TTL.
+	plain := &Builder{CacheDir: b.CacheDir, run: b.run}
+	if _, err := plain.Build(context.Background(), p, "test", sha, mirror); !errors.Is(err, ErrBuildFailed) || runs.Load() != 3 {
+		t.Fatalf("no TTL: %v after %d builds", err, runs.Load())
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if _, err := build(); !errors.Is(err, ErrBuildFailed) || runs.Load() != 4 {
+		t.Fatalf("after the TTL: %v after %d builds", err, runs.Load())
+	}
+}
+
+// A build that hit a limit is not remembered: it may pass on a quieter
+// machine.
+func TestBuildTimeoutIsNotRemembered(t *testing.T) {
+	var runs atomic.Int32
+	b := &Builder{CacheDir: t.TempDir(), FailureTTL: time.Minute}
+	b.run = func(context.Context, sandbox.Spec) (sandbox.Outcome, error) {
+		runs.Add(1)
+		return sandbox.Outcome{TimedOut: true, ExitCode: 137}, nil
+	}
+	requireDocker(t)
+	f := testutil.NewTinyparseRepo(t)
+	p := tinyparseProject(t, f.RepoDir)
+	p.Profiles["test"] = spec.Profile{Build: "sleep 100", Outputs: []string{"tinyparse"}}
+	mirror, sha := resolve(t, b.CacheDir, f.RepoDir, f.Vuln)
+	for i := 1; i <= 2; i++ {
+		if _, err := b.Build(context.Background(), p, "test", sha, mirror); !errors.Is(err, ErrBuildFailed) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+		if got := runs.Load(); got != int32(i) {
+			t.Fatalf("attempt %d: %d builds ran", i, got)
+		}
+	}
+}
+
 func TestBuildHasNoNetwork(t *testing.T) {
 	requireDocker(t)
 	t.Parallel()
