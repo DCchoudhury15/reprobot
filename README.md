@@ -135,8 +135,8 @@ vulnerable commit, then again on the fix commit. Only the commit changes.
 
 Nine fake reports, including a pasted sanitizer report that `xmllint` echoes
 back on stderr, all give 🟢 `NOT_REPRODUCED`. A build takes about 30 seconds
-and a check on a cached build about a second, since the runs go at the same
-time.
+and a check on a cached build about half a second: the runs go at the same
+time, and reprobot talks to Docker's API directly.
 Full results: [libxml2](eval/libxml2/RESULTS.md), [jq](eval/jq/RESULTS.md), [curl](eval/curl/RESULTS.md), [PCRE2](eval/pcre2/RESULTS.md) · [how the eval works](eval/README.md)
 
 ## Quick start

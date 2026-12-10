@@ -214,6 +214,15 @@ v0 uses Docker. It uses the gVisor runtime (`runsc`) when it is installed and
 falls back to `runc` with hardening flags when it is not. Firecracker on bare
 metal comes later.
 
+reprobot talks to the Docker Engine API on its unix socket (`DOCKER_HOST`
+when it is a `unix://` address, else `/var/run/docker.sock`). A container's
+life (create, attach, start, wait, inspect, remove) is six requests on one
+process instead of four `docker` commands, which takes about 310 ms instead
+of 560 ms per container. When `DOCKER_HOST` points elsewhere, a docker
+context other than the default is in use, or `REPROBOT_DOCKER_CLI=1` is set,
+it drives the `docker` command instead. Both make the same container, and
+CI runs the sandbox tests both ways.
+
 Workers hold one secret at most: the signing key, when they run with
 `--sign-key`. Code that escapes the sandbox onto a worker host could read
 that key and sign false verdicts. So keep the key only on worker hosts, give
