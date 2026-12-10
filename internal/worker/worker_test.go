@@ -89,12 +89,13 @@ func TestWorkerStoresResults(t *testing.T) {
 			calls.Add(1)
 			return &result.Result{
 				State:  result.NotReproduced,
-				Reason: strings.Join([]string{o.ProjectPath, o.ReproPath, o.CacheDir}, "|"),
+				Reason: strings.Join([]string{o.ProjectPath, o.ReproPath, o.CacheDir, fmt.Sprint(o.Parallel)}, "|"),
 			}, nil
 		},
 		ProjectsDir:  "/projects",
 		CacheDir:     "/cache",
 		Concurrency:  3,
+		Parallel:     4,
 		Lease:        10 * time.Second,
 		PollInterval: 20 * time.Millisecond,
 	}
@@ -114,7 +115,7 @@ func TestWorkerStoresResults(t *testing.T) {
 	})
 	for i, id := range ids {
 		rep := getReport(t, st, id)
-		want := fmt.Sprintf("/projects/proj%d.yaml|/data/reports/r%d/repro.yaml|/cache", i, i)
+		want := fmt.Sprintf("/projects/proj%d.yaml|/data/reports/r%d/repro.yaml|/cache|4", i, i)
 		if rep.Result == nil || rep.Result.Reason != want || rep.Attempts != 1 {
 			t.Errorf("report %d: attempts %d result %+v, want reason %q", i, rep.Attempts, rep.Result, want)
 		}

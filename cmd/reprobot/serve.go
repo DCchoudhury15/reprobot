@@ -182,6 +182,7 @@ func workerCmd(args []string) int {
 	projectsDir := fs.String("projects", "", "directory with one <project>.yaml per project (required)")
 	cacheDir := fs.String("cache", "", "git mirrors and build cache (default DATA/cache)")
 	concurrency := fs.Int("concurrency", 2, "jobs to run at the same time")
+	parallel := fs.Int("parallel", 0, "most runs of one proof of concept at the same time; 0 picks from the CPUs and free memory, 1 runs them one after another")
 	lease := fs.Duration("lease", worker.DefaultLease, "job lease; renewed every lease/3 while a job runs")
 	poll := fs.Duration("poll", worker.DefaultPollInterval, "wait between checks when the queue is empty")
 	signKey := fs.String("sign-key", "", "sign every result with this key (see reprobot keygen)")
@@ -192,8 +193,8 @@ func workerCmd(args []string) int {
 	if code := parseFlags(fs, args, "db", "data", "projects"); code >= 0 {
 		return code
 	}
-	if *concurrency < 1 || *lease <= 0 || *poll <= 0 {
-		fmt.Fprintln(os.Stderr, "reprobot worker: --concurrency, --lease and --poll must be positive")
+	if *concurrency < 1 || *lease <= 0 || *poll <= 0 || *parallel < 0 {
+		fmt.Fprintln(os.Stderr, "reprobot worker: --concurrency, --lease and --poll must be positive, --parallel 0 or more")
 		fs.Usage()
 		return 2
 	}
@@ -247,6 +248,7 @@ func workerCmd(args []string) int {
 		ProjectsDir:  projects,
 		CacheDir:     cache,
 		Concurrency:  *concurrency,
+		Parallel:     *parallel,
 		Lease:        *lease,
 		PollInterval: *poll,
 		SignKey:      key,

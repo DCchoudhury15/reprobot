@@ -28,11 +28,14 @@ const (
 	exitInfra     = 3 // infrastructure error (Docker, disk, network)
 )
 
-const runUsage = `usage: reprobot run --project project.yaml [--cache DIR] [--fix COMMIT | --bisect GOOD] [--json | --sign-key KEY] repro.yaml
+const runUsage = `usage: reprobot run --project project.yaml [--cache DIR] [--parallel N] [--fix COMMIT | --bisect GOOD] [--json | --sign-key KEY] repro.yaml
 
   --project FILE  maintainer project config (required)
   --cache DIR     git mirrors and build cache
                   (default $XDG_CACHE_HOME/reprobot, else ~/.cache/reprobot)
+  --parallel N    most runs of the proof of concept at the same time
+                  (default 0: picked from the CPUs and free memory;
+                  1 runs them one after another)
   --json          print the result as JSON
   --sign-key KEY  print the result as a signed envelope (see reprobot keygen);
                   with --fix or --bisect, the whole check is signed
@@ -44,17 +47,17 @@ const runUsage = `usage: reprobot run --project project.yaml [--cache DIR] [--fi
 
 Flags go before repro.yaml.
 Exit codes: 0 reproduced as claimed (with --fix: FIXED, with --bisect:
-FOUND), 1 any other
-verdict, 2 usage error, 3 infrastructure error.`
+FOUND), 1 any other verdict, 2 usage error, 3 infrastructure error.`
 
 type runArgs struct {
-	project string
-	cache   string
-	json    bool
-	signKey string
-	fix     string
-	bisect  string
-	repro   string
+	project  string
+	cache    string
+	parallel int
+	json     bool
+	signKey  string
+	fix      string
+	bisect   string
+	repro    string
 }
 
 func runCmd(args []string) int {
@@ -87,7 +90,7 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer, run f
 			return exitInfra
 		}
 	}
-	opts := runner.Options{ProjectPath: a.project, ReproPath: a.repro, CacheDir: a.cache}
+	opts := runner.Options{ProjectPath: a.project, ReproPath: a.repro, CacheDir: a.cache, Parallel: a.parallel}
 	res, err := run(ctx, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "reprobot run: %v\n", err)
@@ -128,6 +131,7 @@ func parseRunArgs(args []string) (runArgs, error) {
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&a.project, "project", "", "")
 	fs.StringVar(&a.cache, "cache", "", "")
+	fs.IntVar(&a.parallel, "parallel", 0, "")
 	fs.BoolVar(&a.json, "json", false, "")
 	fs.StringVar(&a.signKey, "sign-key", "", "")
 	fs.StringVar(&a.fix, "fix", "", "")
@@ -138,6 +142,8 @@ func parseRunArgs(args []string) (runArgs, error) {
 	switch {
 	case a.project == "":
 		return a, errors.New("--project is required")
+	case a.parallel < 0:
+		return a, errors.New("--parallel must be 0 or more")
 	case a.fix != "" && a.bisect != "":
 		return a, errors.New("--fix and --bisect do not go together; run them one at a time")
 	case a.json && a.signKey != "":

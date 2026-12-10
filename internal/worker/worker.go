@@ -42,6 +42,7 @@ type Worker struct {
 	ProjectsDir  string // holds <project>.yaml files
 	CacheDir     string
 	Concurrency  int           // default 1
+	Parallel     int           // runner.Options.Parallel for every job
 	Lease        time.Duration // default DefaultLease
 	PollInterval time.Duration // wait when the queue is empty; default DefaultPollInterval
 	ID           string        // lease owner prefix; default hostname-pid
@@ -128,6 +129,7 @@ func (w *Worker) process(ctx context.Context, owner string, job *store.Job) {
 		ProjectPath: filepath.Join(w.ProjectsDir, job.Project+".yaml"),
 		ReproPath:   filepath.Join(job.Dir, "repro.yaml"),
 		CacheDir:    w.CacheDir,
+		Parallel:    w.Parallel,
 	}
 	res, err := w.Run(runCtx, opts)
 	// A fix check runs in the same job and lease. If the fix run fails,

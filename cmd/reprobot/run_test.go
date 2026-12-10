@@ -30,6 +30,9 @@ func TestParseRunArgs(t *testing.T) {
 		{"flag after repro", []string{"--project", "p.yaml", "r.yaml", "--json"}, runArgs{}, true},
 		{"unknown flag", []string{"--project", "p.yaml", "--fast", "r.yaml"}, runArgs{}, true},
 		{"cache without value", []string{"--project", "p.yaml", "--cache"}, runArgs{}, true},
+		{"parallel", []string{"--project", "p.yaml", "--parallel", "3", "r.yaml"}, runArgs{project: "p.yaml", parallel: 3, repro: "r.yaml"}, false},
+		{"negative parallel", []string{"--project", "p.yaml", "--parallel", "-1", "r.yaml"}, runArgs{}, true},
+		{"parallel not a number", []string{"--project", "p.yaml", "--parallel", "many", "r.yaml"}, runArgs{}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -66,11 +69,11 @@ func TestExitCodeForEveryState(t *testing.T) {
 			return &result.Result{State: state, Reason: "r"}, nil
 		}
 		var out, errOut bytes.Buffer
-		code := runMain(context.Background(), []string{"--project", "p.yaml", "--cache", "/c", "r.yaml"}, &out, &errOut, fake, nil)
+		code := runMain(context.Background(), []string{"--project", "p.yaml", "--cache", "/c", "--parallel", "2", "r.yaml"}, &out, &errOut, fake, nil)
 		if code != want {
 			t.Errorf("%s: exit %d, want %d", state, code, want)
 		}
-		if gotOpts != (runner.Options{ProjectPath: "p.yaml", ReproPath: "r.yaml", CacheDir: "/c"}) {
+		if gotOpts != (runner.Options{ProjectPath: "p.yaml", ReproPath: "r.yaml", CacheDir: "/c", Parallel: 2}) {
 			t.Errorf("%s: options %+v", state, gotOpts)
 		}
 		if !strings.Contains(out.String(), string(state)) {
