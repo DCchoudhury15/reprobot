@@ -150,6 +150,7 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
 	}
+	sweepOnce(cacheDir)
 
 	// 1. Load and check the inputs.
 	in, err := loadInputs(o, d)
