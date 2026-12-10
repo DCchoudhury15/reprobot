@@ -84,9 +84,47 @@ const (
 // is cancelled.
 const cleanupTimeout = 30 * time.Second
 
+// runtimeTTL is how long Runtime reuses an answer. docker info takes tens
+// of milliseconds and every run asked for it again. A worker that runs for
+// days still sees gVisor within a minute of it being installed.
+const runtimeTTL = time.Minute
+
+// runtimeCache holds the last answer of Runtime. Errors are not kept.
+var runtimeCache struct {
+	sync.Mutex
+	name string
+	at   time.Time
+	// lookup and now are the docker call and the clock; tests swap them.
+	lookup func(ctx context.Context) (string, error)
+	now    func() time.Time
+}
+
 // Runtime returns "runsc" when the gVisor runtime is registered with
-// Docker, otherwise "runc".
+// Docker, otherwise "runc". The answer is reused for runtimeTTL.
 func Runtime(ctx context.Context) (string, error) {
+	c := &runtimeCache
+	c.Lock()
+	defer c.Unlock()
+	now := time.Now
+	if c.now != nil {
+		now = c.now
+	}
+	if c.name != "" && now().Sub(c.at) < runtimeTTL {
+		return c.name, nil
+	}
+	lookup := lookupRuntime
+	if c.lookup != nil {
+		lookup = c.lookup
+	}
+	name, err := lookup(ctx)
+	if err != nil {
+		return "", err
+	}
+	c.name, c.at = name, now()
+	return name, nil
+}
+
+func lookupRuntime(ctx context.Context) (string, error) {
 	out, err := docker(ctx, "info", "--format", "{{json .Runtimes}}")
 	if err != nil {
 		return "", err

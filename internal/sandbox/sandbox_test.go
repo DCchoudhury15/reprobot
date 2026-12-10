@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -294,6 +295,59 @@ func TestRuntime(t *testing.T) {
 	}
 	if rt != want {
 		t.Fatalf("Runtime = %q, want %q", rt, want)
+	}
+}
+
+func TestRuntimeIsReused(t *testing.T) {
+	c := &runtimeCache
+	c.Lock()
+	clock := time.Unix(1000, 0)
+	calls := 0
+	answer, fail := "runc", false
+	c.name, c.lookup, c.now = "", func(context.Context) (string, error) {
+		calls++
+		if fail {
+			return "", errors.New("docker down")
+		}
+		return answer, nil
+	}, func() time.Time { return clock }
+	c.Unlock()
+	t.Cleanup(func() {
+		c.Lock()
+		c.name, c.lookup, c.now = "", nil, nil
+		c.Unlock()
+	})
+	ctx := context.Background()
+
+	for range 3 {
+		if rt, err := Runtime(ctx); rt != "runc" || err != nil {
+			t.Fatalf("Runtime = %q, %v", rt, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("docker info ran %d times for 3 calls, want 1", calls)
+	}
+
+	// After the TTL the runtime is looked up again and a new one is seen.
+	answer = "runsc"
+	clock = clock.Add(runtimeTTL - time.Second)
+	if rt, _ := Runtime(ctx); rt != "runc" || calls != 1 {
+		t.Fatalf("before the TTL: %q after %d lookups", rt, calls)
+	}
+	clock = clock.Add(2 * time.Second)
+	if rt, _ := Runtime(ctx); rt != "runsc" || calls != 2 {
+		t.Fatalf("after the TTL: %q after %d lookups", rt, calls)
+	}
+
+	// An error is not kept: the next call asks docker again.
+	clock = clock.Add(2 * runtimeTTL)
+	fail = true
+	if _, err := Runtime(ctx); err == nil {
+		t.Fatal("want the lookup error")
+	}
+	fail = false
+	if rt, err := Runtime(ctx); rt != "runsc" || err != nil || calls != 4 {
+		t.Fatalf("after an error: %q, %v after %d lookups", rt, err, calls)
 	}
 }
 
