@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/DCchoudhury15/reprobot/internal/replay"
 	"github.com/DCchoudhury15/reprobot/internal/runner"
@@ -16,6 +17,7 @@ const usage = `usage:
   reprobot serve [flags]
   reprobot worker [flags]
   reprobot token NAME >> tokens-file
+  reprobot cache prune [--cache DIR] [--unused-for AGE] [--dry-run]
   reprobot keygen DIR
   reprobot verify --key signing.pub ENVELOPE`
 
@@ -44,6 +46,8 @@ func main() {
 		os.Exit(workerCmd(args))
 	case "token":
 		os.Exit(tokenCmd(args, os.Stdout, os.Stderr))
+	case "cache":
+		os.Exit(cacheCmd(args, os.Stdout, os.Stderr, time.Now()))
 	case "keygen":
 		os.Exit(keygenCmd(args, os.Stdout, os.Stderr))
 	case "verify":

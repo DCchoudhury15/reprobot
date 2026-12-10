@@ -80,7 +80,10 @@ reprobot worker \
   project id: lowercase letters, digits, `.`, `_` and `-`, at most 64
   characters.
 - `--cache` defaults to `DATA/cache`. Temp files that a killed worker
-  leaves there are removed by the next run once they are a day old.
+  leaves there are removed by the next run once they are a day old. Builds
+  stay until you prune them: `reprobot cache prune --cache DIR` removes the
+  ones no check has used for 30 days (`--unused-for`, `--dry-run`), for
+  example from a daily cron job.
 - `--concurrency` jobs run at the same time, and each runs its proof of
   concept several times at once (`--parallel`, see the design doc). On a
   small machine set `--parallel 1`.

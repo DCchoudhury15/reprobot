@@ -7,6 +7,9 @@
 //	builds/<key>/done  marker, written before the entry is renamed into place
 //	builds/<key>.lock  flock that serializes builds of one key
 //
+// The done marker's mtime is the last time a check used the build; Prune
+// removes builds no check has used for a while.
+//
 // An entry is built in a temp dir and renamed into place in one step, so a
 // crash mid-build never leaves a half entry. Failed builds are not cached
 // on disk; a Builder with a FailureTTL remembers them in memory for a while.
@@ -159,6 +162,7 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	out := Output{Key: key, ImageDigest: digest, Runtime: rt}
 	hit := Output{BinDir: filepath.Join(entry, "bin"), Key: key, CacheHit: true, ImageDigest: digest, Runtime: rt}
 	if isDone(entry) {
+		markUsed(entry)
 		return hit, nil
 	}
 
@@ -172,6 +176,7 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	defer unlock()
 	// Another builder may have finished this key while we waited.
 	if isDone(entry) {
+		markUsed(entry)
 		return hit, nil
 	}
 	if f, ok := recentFailure(key, b.FailureTTL); ok {

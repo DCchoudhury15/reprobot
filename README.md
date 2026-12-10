@@ -153,7 +153,8 @@ every run container, so it works from any directory.
 
 Try it on `testdata/fixtures/tinyparse`. Exit codes: `0` reproduced as
 claimed, `1` any other verdict, `2` usage error, `3` infrastructure error.
-Add `--json` for the full result.
+Add `--json` for the full result. Builds are kept in the cache;
+`reprobot cache prune` removes the ones no check has used for 30 days.
 
 **Check a fix.** Add `--fix COMMIT` to run the same report again on the
 commit that claims to fix it:
