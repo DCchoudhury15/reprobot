@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -198,6 +199,7 @@ type fake struct {
 	resolveErr, claimCheckErr, buildErr, runtimeErr, runErr       error
 	watchErr                                                      error
 
+	parallel int // Options.Parallel; 0 means 1 here, so runs stay in order
 	calls    []string
 	specs    []sandbox.Spec
 	pocFiles []map[string]string // poc dir contents seen by each run
@@ -417,7 +419,7 @@ func readPocDir(t *testing.T, s sandbox.Spec) map[string]string {
 
 func (f *fake) run(t *testing.T) *result.Result {
 	t.Helper()
-	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Commit: f.commit}, f.deps())
+	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Commit: f.commit, Parallel: max(f.parallel, 1)}, f.deps())
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -668,7 +670,7 @@ func TestRunInfrastructureErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFake(t)
 			tt.setup(f)
-			res, err := run(context.Background(), Options{ProjectPath: "/p", ReproPath: f.reproPath, CacheDir: f.cacheDir}, f.deps())
+			res, err := run(context.Background(), Options{ProjectPath: "/p", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, f.deps())
 			if !errors.Is(err, infra) || res != nil {
 				t.Fatalf("got %+v, %v; want nil and the infrastructure error", res, err)
 			}
@@ -958,7 +960,7 @@ func TestRunSetsSite(t *testing.T) {
 			asked = append(asked, fmt.Sprintf("%s %s %s:%d", mirror, sha, rel, n))
 			return line, lineErr
 		}
-		res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir}, d)
+		res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, d)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1063,14 +1065,14 @@ func TestRunReportMustBeFromProgram(t *testing.T) {
 func TestRunWatchFailureIsAnError(t *testing.T) {
 	f := newFake(t)
 	f.verdicts = []string{`{"error":"ptrace: operation not permitted"}`}
-	_, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir}, f.deps())
+	_, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, f.deps())
 	if err == nil || !strings.Contains(err.Error(), "crash check: ptrace: operation not permitted") {
 		t.Errorf("err = %v", err)
 	}
 
 	f = newFake(t)
 	f.watchErr = errors.New("go build failed")
-	_, err = run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir}, f.deps())
+	_, err = run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, f.deps())
 	if err == nil || !strings.Contains(err.Error(), "go build failed") || f.called("sandboxRun") != 0 {
 		t.Errorf("err = %v, %d runs", err, f.called("sandboxRun"))
 	}
@@ -1116,5 +1118,162 @@ func TestLogOf(t *testing.T) {
 	}
 	if logOf("asan.0", 0) {
 		t.Error("pid 0 matched")
+	}
+}
+
+// crashingRun acts like one sandbox run that the sanitizer ends: it writes
+// the report and the watcher verdict into the run's own out dir. It is
+// safe to call from many goroutines.
+func crashingRun(s sandbox.Spec) (sandbox.Outcome, error) {
+	out := ""
+	for _, m := range s.Mounts {
+		if m.Target == RunOutDir {
+			out = m.Source
+		}
+	}
+	if out == "" {
+		return sandbox.Outcome{}, errors.New("no out dir mount")
+	}
+	if err := os.WriteFile(filepath.Join(out, "tok", "asan.1"), []byte("CRASH heap-buffer-overflow"), 0o640); err != nil {
+		return sandbox.Outcome{}, err
+	}
+	v := `{"pid":1,"status":77,"sanitizer_exit":true}`
+	if err := os.WriteFile(filepath.Join(out, "tok", watch.FileName), []byte(v), 0o640); err != nil {
+		return sandbox.Outcome{}, err
+	}
+	return sandbox.Outcome{ExitCode: 77, Duration: time.Millisecond}, nil
+}
+
+func TestRunsGoInParallel(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Repeat = 5
+	d := f.deps()
+	var mu sync.Mutex
+	running, peak, total := 0, 0, 0
+	d.sandboxRun = func(ctx context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		mu.Lock()
+		running++
+		total++
+		peak = max(peak, running)
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			running--
+			mu.Unlock()
+		}()
+		time.Sleep(50 * time.Millisecond)
+		return crashingRun(s)
+	}
+	o := Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 3}
+	res, err := run(context.Background(), o, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 5 || len(res.Runs) != 5 || res.Crashed != 5 {
+		t.Fatalf("%d sandbox runs, %d outcomes, %d crashed; want 5 each", total, len(res.Runs), res.Crashed)
+	}
+	if peak != 3 {
+		t.Errorf("at most %d runs at the same time, want 3", peak)
+	}
+	if res.State != result.ReproducedAsClaimed {
+		t.Errorf("state %s: %s", res.State, res.Reason)
+	}
+	for i, r := range res.Runs {
+		if r.Crash == nil || r.ExitCode != 77 {
+			t.Errorf("run %d: %+v", i, r)
+		}
+	}
+}
+
+func TestParallelRunErrorStopsTheRest(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Repeat = 10
+	d := f.deps()
+	var mu sync.Mutex
+	calls := 0
+	d.sandboxRun = func(ctx context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			time.Sleep(20 * time.Millisecond)
+			return sandbox.Outcome{}, errors.New("docker went away")
+		}
+		<-ctx.Done()
+		return sandbox.Outcome{}, ctx.Err()
+	}
+	o := Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 3}
+	done := make(chan struct{})
+	var res *result.Result
+	var err error
+	go func() {
+		defer close(done)
+		res, err = run(context.Background(), o, d)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the other runs were not stopped")
+	}
+	if err == nil || !strings.Contains(err.Error(), "docker went away") || res != nil {
+		t.Fatalf("got %v, %v; want the first error", res, err)
+	}
+	if calls > 3 {
+		t.Errorf("%d runs started after the first error, want at most 3", calls)
+	}
+	// No report dir is left behind.
+	if left, _ := filepath.Glob(filepath.Join(f.cacheDir, "tmp", "out-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+func TestParallelRuns(t *testing.T) {
+	s := sandbox.Spec{CPUs: 1, MemoryMB: 1024}
+	if got := parallelRuns(4, 5, true, s); got != 1 {
+		t.Errorf("with loopback servers: %d at a time, want 1", got)
+	}
+	if got := parallelRuns(4, 5, false, s); got != 4 {
+		t.Errorf("asked for 4: got %d", got)
+	}
+	if got := parallelRuns(8, 5, false, s); got != 5 {
+		t.Errorf("asked for 8 of 5 runs: got %d", got)
+	}
+	if got := parallelRuns(0, 5, false, s); got < 1 || got > 5 {
+		t.Errorf("auto: got %d", got)
+	}
+}
+
+func TestAutoParallel(t *testing.T) {
+	for _, c := range []struct {
+		n             int
+		cpus          float64
+		memMB         int
+		numCPU, avail int
+		want          int
+	}{
+		{5, 1, 1024, 12, 16000, 5},  // enough of everything
+		{5, 1, 1024, 4, 16000, 2},   // half of 4 CPUs
+		{5, 2, 1024, 12, 16000, 3},  // 12 / 2 / 2
+		{5, 1, 4096, 12, 9000, 2},   // memory for 2
+		{5, 1, 1024, 2, 16000, 1},   // a 2 CPU machine runs them in turn
+		{5, 1, 4096, 12, 1000, 1},   // never below 1
+		{3, 0.5, 1024, 12, 0, 3},    // no meminfo: CPUs only
+		{1, 1, 1024, 64, 64000, 1},  // never more than n
+		{5, 0, 0, 12, 16000, 5},     // zero limits do not divide by zero
+		{10, 1.5, 512, 16, 2000, 3}, // memory 3, CPUs 5
+	} {
+		if got := autoParallel(c.n, c.cpus, c.memMB, c.numCPU, c.avail); got != c.want {
+			t.Errorf("autoParallel(%d, %v, %d, %d, %d) = %d, want %d", c.n, c.cpus, c.memMB, c.numCPU, c.avail, got, c.want)
+		}
+	}
+}
+
+func TestMemAvailable(t *testing.T) {
+	if _, err := os.Stat("/proc/meminfo"); err != nil {
+		t.Skip("no /proc/meminfo")
+	}
+	if mb := memAvailableMB(); mb <= 0 {
+		t.Errorf("memAvailableMB = %d", mb)
 	}
 }

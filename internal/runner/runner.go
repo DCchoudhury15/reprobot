@@ -12,8 +12,10 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -37,6 +39,11 @@ type Options struct {
 	// Commit, when set, is tested instead of the reproducer's commit. A
 	// fix check uses it to run the same report on the fix commit.
 	Commit string
+	// Parallel is the most runs of the proof of concept at the same time.
+	// 0 picks a number from the CPUs and free memory of this machine, 1
+	// runs them one after another. Runs that use loopback servers always
+	// go one after another.
+	Parallel int
 }
 
 // Settings for every proof of concept run.
@@ -222,12 +229,10 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 		s.NetworkContainer = h.name
 	}
 
-	for range repeat(repro.Run.Repeat) {
-		ro, err := runOnce(ctx, d, cacheDir, s)
-		if err != nil {
-			return nil, err
-		}
-		res.Runs = append(res.Runs, ro)
+	n := repeat(repro.Run.Repeat)
+	par := parallelRuns(o.Parallel, n, len(repro.Run.Servers) > 0, s)
+	if res.Runs, err = runAll(ctx, d, cacheDir, s, n, par); err != nil {
+		return nil, err
 	}
 
 	// 7. Decide.
@@ -579,6 +584,113 @@ func checkCmd(cmd, outputs []string) error {
 		got = cmd[0]
 	}
 	return fmt.Errorf("run.cmd[0] must be a program the project builds (%s), got %q", strings.Join(allowed, " or "), got)
+}
+
+// runAll runs the proof of concept n times, at most par at a time, and
+// returns the outcomes in run order. Every run has its own container and
+// report channel, so runs do not see each other. The first error stops the
+// runs still going and is returned.
+func runAll(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, n, par int) ([]result.RunOutcome, error) {
+	outs := make([]result.RunOutcome, n)
+	if par <= 1 {
+		for i := range outs {
+			ro, err := runOnce(ctx, d, cacheDir, s)
+			if err != nil {
+				return nil, err
+			}
+			outs[i] = ro
+		}
+		return outs, nil
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	slots := make(chan struct{}, par)
+start:
+	for i := range outs {
+		select {
+		case slots <- struct{}{}:
+		case <-rctx.Done():
+			break start
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			ro, err := runOnce(rctx, d, cacheDir, s)
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				mu.Unlock()
+				return
+			}
+			outs[i] = ro
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("runner: run: %w", err)
+	}
+	return outs, nil
+}
+
+// parallelRuns is how many of the n runs go at the same time.
+func parallelRuns(want, n int, servers bool, s sandbox.Spec) int {
+	switch {
+	case servers:
+		// The runs would share the helper's loopback, and two copies of
+		// a program that listens on a port would get in each other's way.
+		return 1
+	case want > 0:
+		return min(want, n)
+	default:
+		return autoParallel(n, s.CPUs, s.MemoryMB, runtime.NumCPU(), memAvailableMB())
+	}
+}
+
+// autoParallel picks how many runs go at the same time: enough to use
+// half of the CPUs at the project's CPU limit, no more runs than fit in
+// free memory at the project's memory limit, and at least 1. Half, so a
+// slow machine does not push runs into the time limit.
+func autoParallel(n int, cpus float64, memMB, numCPU, availMB int) int {
+	if cpus <= 0 {
+		cpus = 1
+	}
+	p := int(float64(numCPU) / 2 / cpus)
+	if availMB > 0 && memMB > 0 {
+		p = min(p, availMB/memMB)
+	}
+	return max(1, min(p, n))
+}
+
+// memAvailableMB reads MemAvailable from /proc/meminfo, or 0 when it
+// cannot.
+func memAvailableMB() int {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if rest, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
+			f := strings.Fields(rest)
+			if len(f) == 2 && f[1] == "kB" {
+				if kb, err := strconv.Atoi(f[0]); err == nil {
+					return kb / 1024
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // runOnce runs the proof of concept once, with a fresh report channel.
