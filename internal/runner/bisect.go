@@ -125,6 +125,7 @@ func Bisect(ctx context.Context, run func(context.Context, Options) (*result.Res
 			s.Signature = r.Crash.Signature
 		}
 		b.Steps = append(b.Steps, s)
+		o.progress("bisect: %s %s (%s)", short(sha), v, r.State)
 		return v, nil
 	}
 

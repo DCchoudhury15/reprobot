@@ -1434,3 +1434,53 @@ func TestRunRestartsWhenTheSanitizerCannotStart(t *testing.T) {
 		t.Fatalf("forged CHECK text: %v, %d starts, %+v", err, calls, res)
 	}
 }
+
+func TestProgressOnSlowBuilds(t *testing.T) {
+	old := progressDelay
+	progressDelay = 20 * time.Millisecond
+	t.Cleanup(func() { progressDelay = old })
+
+	slowBuild := func(delay time.Duration) (string, *result.Result) {
+		f := newFake(t)
+		d := f.deps()
+		orig := d.build
+		d.build = func(ctx context.Context, cacheDir string, p *spec.Project, profile, sha, mirror string) (build.Output, error) {
+			time.Sleep(delay)
+			return orig(ctx, cacheDir, p, profile, sha, mirror)
+		}
+		var buf syncBuffer
+		res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1, Progress: &buf}, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return buf.String(), res
+	}
+	out, res := slowBuild(150 * time.Millisecond)
+	if !strings.Contains(out, "building profile asan at "+testSHA[:7]+"\n") || !strings.Contains(out, "build of "+testSHA[:7]+" finished in") {
+		t.Errorf("slow build: progress %q", out)
+	}
+	if res.State != result.ReproducedAsClaimed {
+		t.Errorf("state %s", res.State)
+	}
+	if out, _ := slowBuild(2 * time.Millisecond); out != "" {
+		t.Errorf("cached build: progress %q, want none", out)
+	}
+}
+
+// syncBuffer is a bytes.Buffer for writes from several goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}

@@ -45,6 +45,20 @@ type Options struct {
 	// runs them one after another. Runs that use loopback servers always
 	// go one after another.
 	Parallel int
+	// Progress, when set, gets a line about each slow step: a build that
+	// takes longer than a second, a step of a bisect, the fix run. Lines
+	// may be written from another goroutine.
+	Progress io.Writer
+}
+
+// progressDelay is how long a build runs before Progress hears of it, so a
+// cached build says nothing.
+var progressDelay = time.Second
+
+func (o Options) progress(format string, args ...any) {
+	if o.Progress != nil {
+		fmt.Fprintf(o.Progress, format+"\n", args...)
+	}
 }
 
 // Settings for every proof of concept run.
@@ -191,7 +205,14 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 	res.ClaimFindings = findings
 
 	// 5. Build, or reuse a cached build.
+	began := time.Now()
+	slow := time.AfterFunc(progressDelay, func() {
+		o.progress("building profile %s at %s", repro.Profile, short(sha))
+	})
 	out, err := d.build(ctx, cacheDir, project, repro.Profile, sha, mirror)
+	if !slow.Stop() {
+		o.progress("build of %s finished in %s", short(sha), time.Since(began).Round(time.Second))
+	}
 	res.Inputs.ImageDigest = out.ImageDigest
 	res.Inputs.BuildCacheKey = out.Key
 	res.Inputs.SandboxRuntime = out.Runtime

@@ -45,6 +45,9 @@ tells you whether it really crashed.
 - **Each run** gets no network, a read-only filesystem, no Linux capabilities,
   and CPU, memory and time limits. `repeat` is 5 by default, and several runs
   go at the same time (`--parallel N` to choose).
+- **On a terminal** `reprobot run` says when a build takes more than a
+  second, when it starts the fix run, and each bisect step. In a pipe or a
+  log it prints only the result.
 
 <details>
 <summary><b>What a reporter sends</b> (a real libxml2 CVE)</summary>

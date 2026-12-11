@@ -53,6 +53,7 @@ func CheckFix(ctx context.Context, run func(context.Context, Options) (*result.R
 	var after *result.Result
 	if before.Reproduced() {
 		o.Commit = fixCommit
+		o.progress("running the report on the fix commit %s", fixCommit)
 		var err error
 		if after, err = run(ctx, o); err != nil {
 			return nil, fmt.Errorf("fix commit: %w", err)

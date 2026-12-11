@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -294,5 +297,43 @@ func TestRunFix(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "--fix", "b", "r"}, &out, &errOut, runFuncs{run: fake}); code != exitInfra {
 		t.Errorf("fix run infrastructure error: exit %d, want %d", code, exitInfra)
+	}
+}
+
+func TestProgressGoesToStderr(t *testing.T) {
+	old := progressTo
+	progressTo = func(w io.Writer) io.Writer { return w }
+	t.Cleanup(func() { progressTo = old })
+	var got io.Writer
+	fake := func(_ context.Context, o runner.Options) (*result.Result, error) {
+		got = o.Progress
+		return &result.Result{State: result.NotReproduced, Reason: "r"}, nil
+	}
+	var out, errOut bytes.Buffer
+	runMain(context.Background(), []string{"--project", "p", "--cache", "/c", "r"}, &out, &errOut, runFuncs{run: fake})
+	if got != &errOut {
+		t.Errorf("progress went to %v, want stderr", got)
+	}
+}
+
+func TestProgressOnlyToATerminal(t *testing.T) {
+	if progressTo(&bytes.Buffer{}) != nil {
+		t.Error("progress went to a buffer")
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if progressTo(f) != nil {
+		t.Error("progress went to a file")
+	}
+	tty, err := os.OpenFile("/dev/null", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer tty.Close()
+	if progressTo(tty) == nil {
+		t.Error("no progress to a character device")
 	}
 }

@@ -381,3 +381,34 @@ func TestBisectBuildsAhead(t *testing.T) {
 		})
 	}
 }
+
+func TestBisectProgress(t *testing.T) {
+	h := &history{n: 10, firstBad: 5}
+	before := &result.Result{State: result.ReproducedAsClaimed, Crash: bisectCrash, Inputs: result.Inputs{Commit: sha(h.n - 1)}}
+	var buf strings.Builder
+	b, err := Bisect(context.Background(), h.run, h.path, nil, Options{Progress: &buf}, before, "v1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != len(b.Steps) {
+		t.Fatalf("%d progress lines for %d steps: %q", len(lines), len(b.Steps), buf.String())
+	}
+	for i, s := range b.Steps {
+		if want := "bisect: " + short(s.Commit) + " " + s.Verdict + " (" + string(s.State) + ")"; lines[i] != want {
+			t.Errorf("line %d = %q, want %q", i, lines[i], want)
+		}
+	}
+
+	// CheckFix says when it starts the fix run.
+	buf.Reset()
+	fixRun := func(context.Context, Options) (*result.Result, error) {
+		return &result.Result{State: result.NotReproduced}, nil
+	}
+	if _, err := CheckFix(context.Background(), fixRun, Options{Progress: &buf}, before, "abc1234"); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "running the report on the fix commit abc1234\n" {
+		t.Errorf("fix progress %q", buf.String())
+	}
+}

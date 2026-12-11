@@ -99,7 +99,7 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer, f run
 			return exitInfra
 		}
 	}
-	opts := runner.Options{ProjectPath: a.project, ReproPath: a.repro, CacheDir: a.cache, Parallel: a.parallel}
+	opts := runner.Options{ProjectPath: a.project, ReproPath: a.repro, CacheDir: a.cache, Parallel: a.parallel, Progress: progressTo(stderr)}
 	// Build the fix commit while the report runs on its own commit.
 	stopWarm := func() {}
 	if a.fix != "" && f.warm != nil {
@@ -274,6 +274,18 @@ func shortSHA(s string) string {
 }
 
 // defaultCacheDir is $XDG_CACHE_HOME/reprobot, else ~/.cache/reprobot.
+// progressTo returns w when it is a terminal, so a person watching sees
+// slow builds and bisect steps, and scripts and logs get only the result.
+// It is a variable so tests can stand in for a terminal.
+var progressTo = func(w io.Writer) io.Writer {
+	if f, ok := w.(*os.File); ok {
+		if st, err := f.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+			return w
+		}
+	}
+	return nil
+}
+
 func defaultCacheDir() (string, error) {
 	if d := os.Getenv("XDG_CACHE_HOME"); filepath.IsAbs(d) {
 		return filepath.Join(d, "reprobot"), nil
