@@ -2,6 +2,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -727,26 +728,59 @@ func memAvailableMB() int {
 	return 0
 }
 
+// MaxSanitizerStarts is how many times a run is started when the sanitizer
+// cannot start the program in the sandbox (see needsRestart).
+const MaxSanitizerStarts = 10
+
+// ErrSanitizerStart means the sanitizer never got the program started.
+// It is an infrastructure error: the report was not tested.
+var ErrSanitizerStart = errors.New("the sanitizer could not start the program in the sandbox: it wants to restart it with address space randomization off, which the sandbox's seccomp filter does not allow. This happens with MemorySanitizer on hosts with vm.mmap_rnd_bits above 28; set it to 28 on the host")
+
 // runOnce runs the proof of concept once, with a fresh report channel.
+//
+// MemorySanitizer (and other clang sanitizers) restarts a program with
+// address space randomization off when the random layout clashes with its
+// shadow memory, which happens often on kernels with high entropy (Ubuntu
+// 23.10 and later). Docker's seccomp filter blocks that restart, so the
+// sanitizer stops with a CHECK failure before the program runs. Such a
+// start says nothing about the program, so it is tried again in a new
+// container, at most MaxSanitizerStarts times.
 func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec) (result.RunOutcome, error) {
+	for try := 1; ; try++ {
+		ro, restart, err := runAttempt(ctx, d, cacheDir, s)
+		if err != nil || !restart {
+			return ro, err
+		}
+		if try == MaxSanitizerStarts {
+			return result.RunOutcome{}, fmt.Errorf("runner: %w (tried %d times)", ErrSanitizerStart, try)
+		}
+	}
+}
+
+// runAttempt is one start of runOnce. restart is set when the sanitizer
+// could not start the program.
+func runAttempt(ctx context.Context, d deps, cacheDir string, s sandbox.Spec) (ro result.RunOutcome, restart bool, err error) {
 	token, code, err := d.secret()
 	if err != nil {
-		return result.RunOutcome{}, fmt.Errorf("runner: secret: %w", err)
+		return result.RunOutcome{}, false, fmt.Errorf("runner: secret: %w", err)
 	}
 	outDir, err := makeOutDir(cacheDir, token)
 	if outDir != "" {
 		defer os.RemoveAll(outDir)
 	}
 	if err != nil {
-		return result.RunOutcome{}, fmt.Errorf("runner: report dir: %w", err)
+		return result.RunOutcome{}, false, fmt.Errorf("runner: report dir: %w", err)
 	}
 	oc, err := d.sandboxRun(ctx, withReportChannel(s, outDir, token, code))
 	if err != nil {
-		return result.RunOutcome{}, fmt.Errorf("runner: run: %w", err)
+		return result.RunOutcome{}, false, fmt.Errorf("runner: run: %w", err)
 	}
 	crash, report, note, err := collectReport(outDir, token, code, oc.ExitCode, d.parse)
 	if err != nil {
-		return result.RunOutcome{}, fmt.Errorf("runner: %w", err)
+		return result.RunOutcome{}, false, fmt.Errorf("runner: %w", err)
+	}
+	if crash == nil && oc.ExitCode == code && needsRestart(filepath.Join(outDir, token)) {
+		return result.RunOutcome{}, true, nil
 	}
 	// Docker can lose the out-of-memory event when the container exits at
 	// the same moment, so say what is known instead of staying silent.
@@ -762,7 +796,33 @@ func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec) (resu
 		Note:       note,
 		Report:     tail(report, ReportTailBytes),
 		StderrTail: tail(oc.Stderr, StderrTailBytes),
-	}, nil
+	}, false, nil
+}
+
+// needsRestart says whether the run in report dir sub ended in a sanitizer
+// that could not turn off address space randomization: the watcher saw the
+// exit come from the sanitizer runtime, and a log file holds that CHECK
+// failure. A program cannot fake this without faking a sanitizer exit,
+// which the watcher catches.
+func needsRestart(sub string) bool {
+	v, err := readVerdict(sub)
+	if err != nil || v == nil || !v.SanitizerExit {
+		return false
+	}
+	entries, err := os.ReadDir(sub)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name() == watch.FileName {
+			continue
+		}
+		b, why := readReport(filepath.Join(sub, e.Name()))
+		if why == "" && bytes.Contains(b, []byte("Sanitizer: CHECK failed")) && bytes.Contains(b, []byte("ADDR_NO_RANDOMIZE")) {
+			return true
+		}
+	}
+	return false
 }
 
 // exitKilled is the exit code of a program ended by SIGKILL (128 + 9).

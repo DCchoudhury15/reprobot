@@ -1354,3 +1354,79 @@ func TestWarm(t *testing.T) {
 	stop = warm(context.Background(), o, warmMinCPUs, func(context.Context, Options) error { return errors.New("no") })
 	stop()
 }
+
+// msanCheck is what MemorySanitizer writes when it cannot turn off address
+// space randomization to restart the program (seen in the sandbox).
+const msanCheck = "MemorySanitizer: CHECK failed: msan_linux.cpp:193 \"((personality(old_personality | ADDR_NO_RANDOMIZE))) != ((-1))\" (0xffffffffffffffff, 0xffffffffffffffff) (tid=12)\n    <empty stack>\n\n"
+
+// startsRun is a fake sandbox run: the first failures starts end in the
+// MSan CHECK failure, the next ones crash. sanitizerExit is what the
+// watcher says about the failed starts.
+func startsRun(failures int, sanitizerExit bool, calls *int) func(context.Context, sandbox.Spec) (sandbox.Outcome, error) {
+	var mu sync.Mutex
+	return func(_ context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		mu.Lock()
+		*calls++
+		n := *calls
+		mu.Unlock()
+		if n > failures {
+			return crashingRun(s)
+		}
+		out := ""
+		for _, m := range s.Mounts {
+			if m.Target == RunOutDir {
+				out = m.Source
+			}
+		}
+		if err := os.WriteFile(filepath.Join(out, "tok", "ubsan.12"), []byte(msanCheck), 0o640); err != nil {
+			return sandbox.Outcome{}, err
+		}
+		v := fmt.Sprintf(`{"pid":12,"status":77,"sanitizer_exit":%v}`, sanitizerExit)
+		if err := os.WriteFile(filepath.Join(out, "tok", watch.FileName), []byte(v), 0o640); err != nil {
+			return sandbox.Outcome{}, err
+		}
+		return sandbox.Outcome{ExitCode: 77}, nil
+	}
+}
+
+func TestRunRestartsWhenTheSanitizerCannotStart(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Repeat = 1
+	d := f.deps()
+	calls := 0
+	d.sandboxRun = startsRun(2, true, &calls)
+	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 || len(res.Runs) != 1 || res.Crashed != 1 || res.State != result.ReproducedAsClaimed {
+		t.Fatalf("%d starts, %d runs, %d crashed, %s", calls, len(res.Runs), res.Crashed, res.State)
+	}
+
+	// A sanitizer that never starts the program is an infrastructure
+	// error, never a verdict that says there was no crash.
+	f = newFake(t)
+	f.repro.Run.Repeat = 1
+	d = f.deps()
+	calls = 0
+	d.sandboxRun = startsRun(1000, true, &calls)
+	res, err = run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, d)
+	if !errors.Is(err, ErrSanitizerStart) || res != nil || calls != MaxSanitizerStarts {
+		t.Fatalf("got %v, %v after %d starts", res, err, calls)
+	}
+	if left, _ := filepath.Glob(filepath.Join(f.cacheDir, "tmp", "out-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+
+	// The same text from a program that did not end in the sanitizer
+	// runtime is not believed: the run counts, as a run without a crash.
+	f = newFake(t)
+	f.repro.Run.Repeat = 1
+	d = f.deps()
+	calls = 0
+	d.sandboxRun = startsRun(1000, false, &calls)
+	res, err = run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, d)
+	if err != nil || calls != 1 || res.State != result.NotReproduced {
+		t.Fatalf("forged CHECK text: %v, %d starts, %+v", err, calls, res)
+	}
+}
