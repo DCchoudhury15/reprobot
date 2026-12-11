@@ -570,6 +570,60 @@ func TestE2EClang(t *testing.T) {
 	wantState(t, check(t, u.RepoDir, cache, u.Fix, ub), result.NotReproduced)
 }
 
+// A bug only MemorySanitizer finds (clang only): the msan profile builds
+// it, the report is read from the MSan log, the watcher sees the exit come
+// from the MSan runtime linked into the program, and the fix flips it.
+func TestE2EMSan(t *testing.T) {
+	image := clangImage(t)
+	f := testutil.NewTinyparseMSanRepo(t)
+	cache := t.TempDir()
+	msan := func(kind string) func(string, string) {
+		return func(project, repro string) {
+			edit(t, project, "image: gcc:15", "image: "+image)
+			edit(t, project, "limits:", `  msan:
+    build: make CC=clang CFLAGS="-fsanitize=memory -fsanitize-memory-track-origins -g -O1 -fno-omit-frame-pointer"
+    outputs: [tinyparse]
+limits:`)
+			b, err := os.ReadFile(testutil.MSanInput())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(repro), "input.bin"), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			edit(t, repro, "profile: asan", "profile: msan")
+			edit(t, repro, "sanitizer: address", "sanitizer: memory")
+			edit(t, repro, "kind: heap-buffer-overflow", "kind: "+kind)
+			edit(t, repro, "frame: parse_header", "frame: uses_compression")
+			edit(t, repro, "The memcpy in parse_header in tinyparse.c copies up to 255 bytes into a\n    16 byte heap buffer.",
+				"uses_compression in tinyparse.c reads the flags byte of a 1 byte file,\n    which was never set.")
+		}
+	}
+
+	vuln := check(t, f.RepoDir, cache, f.Vuln, msan("use-of-uninitialized-value"))
+	wantState(t, vuln, result.ReproducedAsClaimed)
+	if vuln.Crashed != 3 || vuln.Crash == nil || vuln.Crash.Sanitizer != "memory" ||
+		vuln.Crash.Kind != "use-of-uninitialized-value" || vuln.Crash.SignatureText != "use-of-uninitialized-value|uses_compression|parse_file|main" {
+		t.Fatalf("crashed %d of 3, crash %+v", vuln.Crashed, vuln.Crash)
+	}
+	if len(vuln.ClaimFindings) != 0 {
+		t.Errorf("the claim is accurate, got findings %q", vuln.ClaimFindings)
+	}
+	if !strings.Contains(vuln.Runs[0].Report, "WARNING: MemorySanitizer: use-of-uninitialized-value") {
+		t.Errorf("the run must keep the MSan report: %q", vuln.Runs[0].Report)
+	}
+
+	wantState(t, check(t, f.RepoDir, cache, f.Fix, msan("use-of-uninitialized-value")), result.NotReproduced)
+	revert := check(t, f.RepoDir, cache, f.Revert, msan("use-of-uninitialized-value"))
+	wantState(t, revert, result.ReproducedAsClaimed)
+	if revert.Crash == nil || revert.Crash.Signature != vuln.Crash.Signature {
+		t.Errorf("revert signature %+v, want %q", revert.Crash, vuln.Crash.Signature)
+	}
+
+	// The same crash claimed as another kind of bug is not "as claimed".
+	wantState(t, check(t, f.RepoDir, cache, f.Vuln, msan("heap-buffer-overflow")), result.ReproducedDifferent)
+}
+
 // buildReprobot builds cmd/reprobot into a new dir outside the source tree.
 func buildReprobot(t *testing.T, cgo string) string {
 	t.Helper()

@@ -480,6 +480,7 @@ func TestRunReproduced(t *testing.T) {
 		Env: map[string]string{
 			"ASAN_OPTIONS":  "detect_leaks=0:log_path=/work/out/tok/asan:exitcode=77:abort_on_error=0",
 			"UBSAN_OPTIONS": "print_stacktrace=1:log_path=/work/out/tok/ubsan:exitcode=77:abort_on_error=0",
+			"MSAN_OPTIONS":  "log_path=/work/out/tok/msan:exitcode=77:abort_on_error=0",
 		},
 		WorkDir: "/work",
 		Mounts: []sandbox.Mount{
@@ -888,6 +889,9 @@ func TestWithReportChannelOptionsComeLast(t *testing.T) {
 	if got.Env["UBSAN_OPTIONS"] != "log_path=/work/out/tok/ubsan:exitcode=99:abort_on_error=0" {
 		t.Errorf("UBSAN_OPTIONS = %q", got.Env["UBSAN_OPTIONS"])
 	}
+	if got.Env["MSAN_OPTIONS"] != "log_path=/work/out/tok/msan:exitcode=99:abort_on_error=0" {
+		t.Errorf("MSAN_OPTIONS = %q", got.Env["MSAN_OPTIONS"])
+	}
 	if len(s.Env) != 1 || len(s.Mounts) != 1 || len(s.Cmd) != 0 {
 		t.Error("withReportChannel changed the shared spec")
 	}
@@ -1109,7 +1113,7 @@ func TestCollectReportPrefersProgramLog(t *testing.T) {
 
 func TestLogOf(t *testing.T) {
 	for name, want := range map[string]bool{
-		"asan.42": true, "ubsan.42": true, "asan.tinyparse.42": true,
+		"asan.42": true, "ubsan.42": true, "msan.42": true, "asan.tinyparse.42": true, "msan.142": false,
 		"asan.142": false, "asan.4": false, "watch.json": false, "x.42": false, "asan.42.x": false,
 	} {
 		if got := logOf(name, 42); got != want {

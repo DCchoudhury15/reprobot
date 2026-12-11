@@ -1,10 +1,11 @@
-// Package sanitizer parses AddressSanitizer and UndefinedBehaviorSanitizer
-// output into a result.Crash with a stable signature.
+// Package sanitizer parses AddressSanitizer, UndefinedBehaviorSanitizer and
+// MemorySanitizer output into a result.Crash with a stable signature.
 //
 // The parser reads the first report in stderr. For ASan that is the block
 // that starts with "==PID==ERROR: AddressSanitizer: <kind> ...", for UBSan
-// the first "file:line:col: runtime error: <message>" line. Both gcc and
-// clang print these formats.
+// the first "file:line:col: runtime error: <message>" line, for MSan (clang
+// only) the block that starts with "==PID==WARNING: MemorySanitizer:
+// <kind>". Both gcc and clang print the ASan and UBSan formats.
 //
 // UBSan prints a stack trace only with UBSAN_OPTIONS=print_stacktrace=1.
 // Without it the crash has a single frame (the error location, no function)
@@ -32,6 +33,7 @@ var (
 	asanSummaryRe = regexp.MustCompile(`^SUMMARY: AddressSanitizer: ([A-Za-z][A-Za-z0-9_-]*)`)
 	accessRe      = regexp.MustCompile(`^(READ|WRITE) of size (\d+) at `)
 	signalRe      = regexp.MustCompile(`The signal is caused by a (READ|WRITE) memory access`)
+	msanRe        = regexp.MustCompile(`==\d+==WARNING: MemorySanitizer: ([A-Za-z][A-Za-z0-9_-]*)`)
 	ubsanRe       = regexp.MustCompile(`^(?:(.+?):(\d+):(\d+)|<unknown>): runtime error: (.+)$`)
 	frameRe       = regexp.MustCompile(`^\s*#(\d+)\s+0x[0-9a-fA-F]+\s*(.*)$`)
 	buildIDRe     = regexp.MustCompile(`\s*\(BuildId: [0-9a-fA-F]+\)$`)
@@ -50,6 +52,11 @@ func Parse(stderr string) *result.Crash {
 	for i, l := range lines {
 		if m := asanErrorRe.FindStringSubmatch(l); m != nil {
 			return finish(parseASan(lines, i, m))
+		}
+		if m := msanRe.FindStringSubmatch(l); m != nil {
+			c := &result.Crash{Sanitizer: "memory", Kind: m[1]}
+			c.Frames = firstStack(lines, i+1)
+			return finish(c)
 		}
 		if m := ubsanRe.FindStringSubmatch(l); m != nil {
 			return finish(parseUBSan(lines, i, m))
@@ -141,7 +148,7 @@ func ubsanKind(msg string) string {
 }
 
 func isReportStart(l string) bool {
-	return asanErrorRe.MatchString(l) || ubsanRe.MatchString(l)
+	return asanErrorRe.MatchString(l) || msanRe.MatchString(l) || ubsanRe.MatchString(l)
 }
 
 // firstStack returns the first run of frame lines that starts within
@@ -191,11 +198,11 @@ func parseFrame(rest string) result.Frame {
 
 // skipFunctions are runtime function name prefixes that never belong to
 // the project. "_start" is matched exactly.
-var skipFunctions = []string{"__asan", "__interceptor_", "___interceptor_",
+var skipFunctions = []string{"__asan", "__msan", "__interceptor_", "___interceptor_",
 	"__sanitizer", "__ubsan", "__libc_"}
 
 // systemLibs are shared libraries whose frames never belong to the project.
-var systemLibs = []string{"libc", "libasan", "libubsan", "libstdc++", "libgcc_s", "libgcc"}
+var systemLibs = []string{"libc", "libasan", "libubsan", "libmsan", "libstdc++", "libgcc_s", "libgcc"}
 
 // ProjectFrames returns the frames that belong to the project: it drops
 // frames without a function name, sanitizer runtime and libc start-up

@@ -13,8 +13,8 @@ import (
 	"github.com/DCchoudhury15/reprobot/internal/result"
 )
 
-// The files in testdata/sanitizer/out are real gcc 15 output captured by
-// testdata/sanitizer/regen.sh.
+// The files in testdata/sanitizer/out are real gcc 15 output (and clang
+// output for MSan) captured by testdata/sanitizer/regen.sh.
 func readOut(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sanitizer", "out", name+".txt"))
@@ -52,6 +52,11 @@ func TestParseOutputs(t *testing.T) {
 		project   []string
 		sigText   string
 	}{
+		// clang MemorySanitizer, captured from the clang image: the origin
+		// stack ("created by an allocation") is not part of the crash.
+		{"msan_uninit", "memory", "use-of-uninitialized-value", "", 0, 6,
+			[]string{"uses_compression", "parse_file", "main"},
+			"use-of-uninitialized-value|uses_compression|parse_file|main"},
 		{"heap_overflow_read", "address", "heap-buffer-overflow", "READ", 1, 6,
 			[]string{"sum_bytes", "checksum", "main"},
 			"heap-buffer-overflow|sum_bytes|checksum|main"},
@@ -309,6 +314,16 @@ func TestParseFirstReportWins(t *testing.T) {
 	c = Parse(asan + ubsan)
 	if c == nil || c.Sanitizer != "address" || c.Kind != "heap-buffer-overflow" {
 		t.Fatalf("asan first: got %+v", c)
+	}
+
+	// Nor from an MSan report below it, and MSan first wins too.
+	msan := readOut(t, "msan_uninit")
+	c = Parse(ubsan + msan)
+	if c == nil || c.Sanitizer != "undefined" || len(c.Frames) != 1 || c.Frames[0].Function != "" {
+		t.Errorf("ubsan then msan: got %+v", c)
+	}
+	if c = Parse(msan + asan); c == nil || c.Sanitizer != "memory" {
+		t.Errorf("msan first: got %+v", c)
 	}
 
 	// A first report without SUMMARY must not take the kind from the

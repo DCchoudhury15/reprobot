@@ -71,3 +71,10 @@ done
 
 capture tinyparse gcc /fixture/vuln/tinyparse.c "$asan" "$asan_env" \
 	/fixture/repro/input.bin
+
+# MemorySanitizer is clang only. The image is testdata/images/clang:
+#   docker build -t reprobot-test-clang testdata/images/clang
+msan="-fsanitize=memory -fsanitize-memory-track-origins -g -O1 -fno-omit-frame-pointer"
+image=${CLANG_IMAGE:-reprobot-test-clang}
+capture msan_uninit clang /fixture/msan/vuln/tinyparse.c "$msan" "MSAN_OPTIONS=exitcode=1" \
+	/fixture/msan/input.bin

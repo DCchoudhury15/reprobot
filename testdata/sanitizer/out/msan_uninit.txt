@@ -1,0 +1,13 @@
+==1==WARNING: MemorySanitizer: use-of-uninitialized-value
+    #0 0x5ecfc8a80f86 in uses_compression /fixture/msan/vuln/tinyparse.c:10:1
+    #1 0x5ecfc8a80ed7 in parse_file /fixture/msan/vuln/tinyparse.c:22:6
+    #2 0x5ecfc8a80d70 in main /fixture/msan/vuln/tinyparse.c:35:6
+    #3 0x7a96b2ecaca7  (/lib/x86_64-linux-gnu/libc.so.6+0x29ca7) (BuildId: e907bd205d03af51e2d0b55c81ba97353bd2e3f5)
+    #4 0x7a96b2ecad64 in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x29d64) (BuildId: e907bd205d03af51e2d0b55c81ba97353bd2e3f5)
+    #5 0x5ecfc89e7300 in _start (/tmp/prog+0x32300) (BuildId: 7b69b8e99e09467689641cbf3e15026404546128)
+
+  Uninitialized value was created by an allocation of 'hdr' in the stack frame
+    #0 0x5ecfc8a80e81 in parse_file /fixture/msan/vuln/tinyparse.c:14:2
+
+SUMMARY: MemorySanitizer: use-of-uninitialized-value /fixture/msan/vuln/tinyparse.c:10:1 in uses_compression
+Exiting

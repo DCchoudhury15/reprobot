@@ -176,13 +176,13 @@ func (r *Reproducer) validate(v *invalid) {
 	r.validateServers(v, seen)
 
 	switch r.Claim.Sanitizer {
-	case "address", "undefined":
+	case "address", "undefined", "memory":
 		if r.Claim.Kind == "" {
 			v.add("claim.kind is required when claim.sanitizer is %q", r.Claim.Sanitizer)
 		}
 	case "none":
 	default:
-		v.add("claim.sanitizer %q must be one of address, undefined, none", r.Claim.Sanitizer)
+		v.add("claim.sanitizer %q must be one of address, undefined, memory, none", r.Claim.Sanitizer)
 	}
 }
 

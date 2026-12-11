@@ -117,6 +117,7 @@ func TestLoadReproducerAccepts(t *testing.T) {
 		{"dots in file name", map[string]string{"files": "files: [a..b]"}},
 		{"sanitizer none without kind", map[string]string{"sanitizer": "  sanitizer: none", "kind": "", "frame": ""}},
 		{"undefined", map[string]string{"sanitizer": "  sanitizer: undefined", "kind": "  kind: signed-integer-overflow"}},
+		{"memory", map[string]string{"sanitizer": "  sanitizer: memory", "kind": "  kind: use-of-uninitialized-value"}},
 		{"id charset", map[string]string{"project": "project: a0._-z"}},
 	}
 	for _, tc := range cases {
@@ -192,11 +193,12 @@ func TestLoadReproducerRejects(t *testing.T) {
 		{"file dot", map[string]string{"files": "files: [.]"}, "base dir"},
 		{"file empty", map[string]string{"files": `files: [""]`}, "is empty"},
 		{"file twice", map[string]string{"files": "files: [a, b, a]"}, "listed twice"},
-		{"sanitizer unknown", map[string]string{"sanitizer": "  sanitizer: memory"}, "claim.sanitizer"},
+		{"sanitizer unknown", map[string]string{"sanitizer": "  sanitizer: thread"}, "claim.sanitizer"},
 		{"sanitizer wrong case", map[string]string{"sanitizer": "  sanitizer: Address"}, "claim.sanitizer"},
 		{"sanitizer missing", map[string]string{"sanitizer": ""}, "claim.sanitizer"},
 		{"kind missing", map[string]string{"kind": ""}, "claim.kind is required"},
 		{"kind missing undefined", map[string]string{"sanitizer": "  sanitizer: undefined", "kind": ""}, "claim.kind is required"},
+		{"kind missing memory", map[string]string{"sanitizer": "  sanitizer: memory", "kind": ""}, "claim.kind is required"},
 		{"duplicate key", map[string]string{"profile": "profile: asan\nprofile: ubsan"}, "already defined"},
 		{"second document", map[string]string{"frame": "  frame: parse_header\n---\nversion: 1"}, "more than one YAML document"},
 	}

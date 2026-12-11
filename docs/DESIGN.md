@@ -29,7 +29,7 @@ run:
 files:                      # paths relative to repro.yaml, mounted read-only
   - input.bin
 claim:
-  sanitizer: address        # address | undefined | none
+  sanitizer: address        # address | undefined | memory | none
   kind: heap-buffer-overflow
   frame: parse_header       # optional: function the reporter says crashes
   text: |                   # optional: the free text of the report
@@ -89,7 +89,7 @@ limits:
    machine with 2 or 3 CPUs (`--parallel N` sets it). Half, so busy runs
    are not pushed into their time limit. Runs that use loopback servers go
    one after another.
-5. **Analyze.** Parse the sanitizer report (ASan, UBSan) from the report
+5. **Analyze.** Parse the sanitizer report (ASan, UBSan, MSan) from the report
    channel described below, never from stdout or stderr. Build a crash
    signature from the crash kind and the top 3 frames that belong to the
    project (skip sanitizer runtime and libc frames). Compare with the claim.
@@ -133,8 +133,8 @@ never reads crashes from stdout or stderr. Each run gets:
   create files, only reprobot may list; setgid so reprobot can read files
   the run user owns);
 - `log_path` pointing the sanitizer into that subdir and a random
-  sanitizer `exitcode` (64 to 120), both appended last to `ASAN_OPTIONS`
-  and `UBSAN_OPTIONS` so they win over the profile.
+  sanitizer `exitcode` (64 to 120), both appended last to `ASAN_OPTIONS`,
+  `UBSAN_OPTIONS` and `MSAN_OPTIONS` so they win over the profile.
 
 A crash counts only when a report file exists in the secret subdir and the
 exit code equals the secret one. Log files are opened without following
@@ -203,6 +203,17 @@ Hiding the options after start-up was also tried (a preloaded library that
 removes them from the environment once the sanitizer has read them). It
 breaks UBSan, which reads its options at the first report, so the report
 and exit code are lost.
+
+MemorySanitizer (clang only) restarts a program with address space
+randomization off when the random layout clashes with its shadow memory.
+On kernels with high entropy (`vm.mmap_rnd_bits` 32, Ubuntu 23.10 and
+later) that is about every other start, and Docker's seccomp filter blocks
+the `personality` call it needs, so the sanitizer stops with a CHECK
+failure before the program runs. The runner sees that failure (only with a
+real exit from the sanitizer runtime, so a program cannot fake it) and
+starts the run again in a new container, up to 10 times. If the program
+never starts it is an infrastructure error, never "no crash". Setting
+`vm.mmap_rnd_bits=28` on the host avoids the restarts.
 
 The watcher reads registers for linux/amd64 only. On other platforms it
 reports an error and the run fails rather than giving a verdict. It has not

@@ -884,6 +884,7 @@ func withReportChannel(s sandbox.Spec, outDir, token string, code int) sandbox.S
 	common := fmt.Sprintf("exitcode=%d:abort_on_error=0", code)
 	env["ASAN_OPTIONS"] = joinOpts(env["ASAN_OPTIONS"], "log_path="+logDir+"/asan:"+common)
 	env["UBSAN_OPTIONS"] = joinOpts(env["UBSAN_OPTIONS"], "log_path="+logDir+"/ubsan:"+common)
+	env["MSAN_OPTIONS"] = joinOpts(env["MSAN_OPTIONS"], "log_path="+logDir+"/msan:"+common)
 	s.Env = env
 	s.Cmd = append([]string{WatchPath, "-code", strconv.Itoa(code), "-out", logDir, "--"}, s.Cmd...)
 	s.Mounts = append(append([]sandbox.Mount(nil), s.Mounts...), sandbox.Mount{Source: outDir, Target: RunOutDir})
@@ -974,12 +975,12 @@ func readVerdict(dir string) (*watch.Verdict, error) {
 }
 
 // logOf says whether a log file name is the one a sanitizer gives the
-// process pid: <log_path>.<pid>, where log_path ends in asan or ubsan.
+// process pid: <log_path>.<pid>, where log_path ends in asan, ubsan or msan.
 func logOf(name string, pid int) bool {
 	if pid <= 0 || !strings.HasSuffix(name, "."+strconv.Itoa(pid)) {
 		return false
 	}
-	return strings.HasPrefix(name, "asan.") || strings.HasPrefix(name, "ubsan.")
+	return strings.HasPrefix(name, "asan.") || strings.HasPrefix(name, "ubsan.") || strings.HasPrefix(name, "msan.")
 }
 
 // readReport reads one log file. It never follows symlinks and never

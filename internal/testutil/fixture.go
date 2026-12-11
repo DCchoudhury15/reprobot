@@ -53,6 +53,20 @@ func UBSanInput() string {
 	return filepath.Join(FixtureDir(), "ubsan", "input.bin")
 }
 
+// NewTinyparseMSanRepo creates a repo with the same three commits for a
+// bug that only MemorySanitizer finds: the flags version of tinyparse
+// accepts a 1 byte file and then reads the flags byte it never filled in.
+// The fix wants both bytes. Its input is MSanInput.
+func NewTinyparseMSanRepo(t testing.TB) Tinyparse {
+	t.Helper()
+	return newRepo(t, filepath.Join(FixtureDir(), "msan"))
+}
+
+// MSanInput returns the 1 byte input that leaves the flags byte unset.
+func MSanInput() string {
+	return filepath.Join(FixtureDir(), "msan", "input.bin")
+}
+
 // newRepo builds Vuln, Fix and Revert from src/vuln and src/fixed, with the
 // fixture Makefile.
 func newRepo(t testing.TB, src string) Tinyparse {

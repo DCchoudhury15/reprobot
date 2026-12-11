@@ -41,7 +41,7 @@ type Step struct {
 
 // Claim is what the reporter says will happen.
 type Claim struct {
-	Sanitizer string `yaml:"sanitizer" json:"sanitizer"` // address | undefined | none
+	Sanitizer string `yaml:"sanitizer" json:"sanitizer"` // address | undefined | memory | none
 	Kind      string `yaml:"kind" json:"kind"`
 	Frame     string `yaml:"frame" json:"frame"`
 	Text      string `yaml:"text" json:"text"`
