@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,5 +110,30 @@ func TestIsModRoot(t *testing.T) {
 	}
 	if isModRoot(t.TempDir()) {
 		t.Error("a dir without go.mod")
+	}
+}
+
+func TestHelperArgs(t *testing.T) {
+	args := helperArgs("reprobot-x-helper", "/cache/bin/r", "/cache/tmp/poc-1")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
+		"--user=65534:65534", "--memory=256m", "--memory-swap=256m", "--pids-limit=64", "--cpus=1",
+		"--ulimit=core=0", "--label=reprobot=1",
+		"--volume=/cache/bin/r:/reprobot-replay:ro", "--volume=/cache/tmp/poc-1:/files:ro",
+	} {
+		if !strings.Contains(joined, want+" ") {
+			t.Errorf("helper args lack %s: %s", want, joined)
+		}
+	}
+	// The image and command come after every flag.
+	i := slices.Index(args, helperImage)
+	if i < 0 || args[i+1] != replayPath || strings.HasPrefix(args[len(args)-1], "--") {
+		t.Errorf("image and command: %q", args)
+	}
+	for _, a := range args[1:i] {
+		if !strings.HasPrefix(a, "--") {
+			t.Errorf("%q before the image is not a flag", a)
+		}
 	}
 }

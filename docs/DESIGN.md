@@ -88,7 +88,10 @@ limits:
    than fit in free memory at its memory limit, and one at a time on a
    machine with 2 or 3 CPUs (`--parallel N` sets it). Half, so busy runs
    are not pushed into their time limit. Runs that use loopback servers go
-   one after another.
+   one after another. The servers run in a helper container whose network
+   namespace the program shares; it is locked down like a run (no network
+   beyond loopback, no capabilities, read-only root, user nobody, 256 MB,
+   64 pids, 1 CPU).
 5. **Analyze.** Parse the sanitizer report (ASan, UBSan, MSan) from the report
    channel described below, never from stdout or stderr. Build a crash
    signature from the crash kind and the top 3 frames that belong to the

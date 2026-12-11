@@ -70,22 +70,7 @@ func startHelper(ctx context.Context, cacheDir string, servers []spec.Server, po
 	}
 
 	// Create and start the helper container.
-	args := []string{
-		"create",
-		"--name=" + name,
-		"--label=reprobot=1",
-		"--log-driver=none",
-		"--network=none",
-		"--cap-drop=ALL",
-		"--security-opt=no-new-privileges",
-		"--read-only",
-		fmt.Sprintf("--volume=%s:%s:ro", bin, replayPath),
-		fmt.Sprintf("--volume=%s:/files:ro", pocDir),
-		helperImage,
-		replayPath,
-		"-spec", "/files/.reprobot-servers.json",
-		"-files", "/files",
-	}
+	args := helperArgs(name, bin, pocDir)
 	h := &helper{name: name}
 	// Create is not cut short by ctx: a killed client can leave the daemon
 	// to make the container after cleanup ran (see sandbox.Run).
@@ -145,6 +130,43 @@ func startHelper(ctx context.Context, cacheDir string, servers []spec.Server, po
 	}
 
 	return h, nil
+}
+
+// Limits of the helper container. It only serves a few scripted TCP
+// connections, but the program under test talks to it, so it is locked
+// down like a run: no network beyond loopback, no capabilities, a read-only
+// root, an unprivileged user, and small memory, pid and CPU limits.
+const (
+	helperUser      = RunUser
+	helperMemoryMB  = 256
+	helperPidsLimit = 64
+	helperCPUs      = "1"
+)
+
+// helperArgs is the docker create command line of the helper container.
+func helperArgs(name, bin, pocDir string) []string {
+	return []string{
+		"create",
+		"--name=" + name,
+		"--label=reprobot=1",
+		"--log-driver=none",
+		"--network=none",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--read-only",
+		"--user=" + helperUser,
+		fmt.Sprintf("--memory=%dm", helperMemoryMB),
+		fmt.Sprintf("--memory-swap=%dm", helperMemoryMB),
+		fmt.Sprintf("--pids-limit=%d", helperPidsLimit),
+		"--cpus=" + helperCPUs,
+		"--ulimit=core=0",
+		fmt.Sprintf("--volume=%s:%s:ro", bin, replayPath),
+		fmt.Sprintf("--volume=%s:/files:ro", pocDir),
+		helperImage,
+		replayPath,
+		"-spec", "/files/.reprobot-servers.json",
+		"-files", "/files",
+	}
 }
 
 // cleanup kills and removes the helper container.
