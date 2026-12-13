@@ -657,9 +657,14 @@ func checkCmd(cmd, outputs []string) error {
 // runs still going and is returned.
 func runAll(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec, n, par int) ([]result.RunOutcome, error) {
 	outs := make([]result.RunOutcome, n)
+	var helpers *helperPool
+	if helper != nil {
+		helpers = newHelperPool(ctx, d.startHelper, *helper, n, par)
+		defer helpers.close()
+	}
 	if par <= 1 {
 		for i := range outs {
-			ro, err := runOnce(ctx, d, cacheDir, s, helper)
+			ro, err := runOnce(ctx, d, cacheDir, s, helpers)
 			if err != nil {
 				return nil, err
 			}
@@ -686,7 +691,7 @@ start:
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			ro, err := runOnce(rctx, d, cacheDir, s, helper)
+			ro, err := runOnce(rctx, d, cacheDir, s, helpers)
 			if err != nil {
 				mu.Lock()
 				if firstErr == nil {
@@ -770,9 +775,9 @@ var ErrSanitizerStart = errors.New("the sanitizer could not start the program in
 // sanitizer stops with a CHECK failure before the program runs. Such a
 // start says nothing about the program, so it is tried again in a new
 // container, at most MaxSanitizerStarts times.
-func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec) (result.RunOutcome, error) {
+func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helpers *helperPool) (result.RunOutcome, error) {
 	for try := 1; ; try++ {
-		ro, restart, err := runAttempt(ctx, d, cacheDir, s, helper)
+		ro, restart, err := runAttempt(ctx, d, cacheDir, s, helpers)
 		if err != nil || !restart {
 			return ro, err
 		}
@@ -785,11 +790,11 @@ func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helpe
 // runAttempt is one start of runOnce. restart is set when the sanitizer
 // could not start the program.
 //
-// When helper is set, the attempt starts its own helper container from it
+// When helpers is set, the attempt takes its own helper container from it
 // and runs the program in the helper's network namespace.
-func runAttempt(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec) (ro result.RunOutcome, restart bool, err error) {
-	if helper != nil {
-		name, stop, err := d.startHelper(ctx, *helper)
+func runAttempt(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helpers *helperPool) (ro result.RunOutcome, restart bool, err error) {
+	if helpers != nil {
+		name, stop, err := helpers.get(ctx)
 		if err != nil {
 			return result.RunOutcome{}, false, fmt.Errorf("runner: %w", err)
 		}
