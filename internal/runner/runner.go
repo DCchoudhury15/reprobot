@@ -759,8 +759,11 @@ func memAvailableMB() int {
 }
 
 // MaxSanitizerStarts is how many times a run is started when the sanitizer
-// cannot start the program in the sandbox (see needsRestart).
-const MaxSanitizerStarts = 10
+// cannot start the program in the sandbox (see needsRestart). About 6 in
+// 10 MemorySanitizer starts fail on a host with vm.mmap_rnd_bits 32, so 10
+// tries still failed a run 6 times in 1000; 30 make it about 2 in 10
+// million. A failed start costs one container, about 0.3 s.
+const MaxSanitizerStarts = 30
 
 // ErrSanitizerStart means the sanitizer never got the program started.
 // It is an infrastructure error: the report was not tested.

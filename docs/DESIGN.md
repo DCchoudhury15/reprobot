@@ -215,11 +215,11 @@ and exit code are lost.
 MemorySanitizer (clang only) restarts a program with address space
 randomization off when the random layout clashes with its shadow memory.
 On kernels with high entropy (`vm.mmap_rnd_bits` 32, Ubuntu 23.10 and
-later) that is about every other start, and Docker's seccomp filter blocks
+later) that is about 6 starts in 10, and Docker's seccomp filter blocks
 the `personality` call it needs, so the sanitizer stops with a CHECK
 failure before the program runs. The runner sees that failure (only with a
 real exit from the sanitizer runtime, so a program cannot fake it) and
-starts the run again in a new container, up to 10 times. If the program
+starts the run again in a new container, up to 30 times. If the program
 never starts it is an infrastructure error, never "no crash". Setting
 `vm.mmap_rnd_bits=28` on the host avoids the restarts.
 
