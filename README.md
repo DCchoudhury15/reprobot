@@ -68,7 +68,9 @@ claim:
 ```
 
 Bugs in network clients can add up to 4 scripted TCP servers on loopback
-(`run.servers`): read a line, send a listed file, wait, close.
+(`run.servers`): read a line, send a listed file, wait, close. Each run
+gets its own copy of the servers, so runs stay independent and still go
+at the same time.
 </details>
 
 <details>

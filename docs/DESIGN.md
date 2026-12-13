@@ -87,11 +87,16 @@ limits:
    default enough to use half the CPUs at the project's CPU limit, no more
    than fit in free memory at its memory limit, and one at a time on a
    machine with 2 or 3 CPUs (`--parallel N` sets it). Half, so busy runs
-   are not pushed into their time limit. Runs that use loopback servers go
-   one after another. The servers run in a helper container whose network
-   namespace the program shares; it is locked down like a run (no network
-   beyond loopback, no capabilities, read-only root, user nobody, 256 MB,
-   64 pids, 1 CPU).
+   are not pushed into their time limit. For a report with loopback
+   servers, each run gets its own helper container that runs them, and the
+   program shares only that helper's network namespace, so runs never see
+   each other's connections and still go at the same time. The next run's
+   helper starts while the current run goes, so its start costs nothing
+   when runs go one at a time. A helper is locked down like a run (no
+   network beyond loopback, no capabilities, read-only root, user nobody,
+   256 MB, 64 pids, 1 CPU), and its 256 MB counts when the number of runs
+   at the same time is picked. reprobot starts every container through
+   the Docker Engine API (the docker command only as a fallback).
 5. **Analyze.** Parse the sanitizer report (ASan, UBSan, MSan) from the report
    channel described below, never from stdout or stderr. Build a crash
    signature from the crash kind and the top 3 frames that belong to the
