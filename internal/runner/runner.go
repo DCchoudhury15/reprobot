@@ -113,10 +113,12 @@ type deps struct {
 	build          func(ctx context.Context, cacheDir string, p *spec.Project, profile, sha, mirrorDir string) (build.Output, error)
 	runtime        func(ctx context.Context) (string, error)
 	sandboxRun     func(ctx context.Context, s sandbox.Spec) (sandbox.Outcome, error)
+	startHelper    func(ctx context.Context, s sandbox.Spec) (name string, stop func(), err error)
 	parse          func(stderr string) *result.Crash
 	compare        func(c spec.Claim, crash *result.Crash) (bool, []string)
 	secret         func() (token string, exitCode int, err error)
 	watchBin       func(ctx context.Context, cacheDir string) (string, error)
+	replayBin      func(ctx context.Context, cacheDir string) (string, error)
 	sourceLine     func(ctx context.Context, mirrorDir, sha, rel string, n int) (string, error)
 }
 
@@ -133,13 +135,15 @@ func realDeps() deps {
 			b := build.Builder{CacheDir: cacheDir, FailureTTL: BuildFailureTTL}
 			return b.Build(ctx, p, profile, sha, mirrorDir)
 		},
-		runtime:    sandbox.Runtime,
-		sandboxRun: sandbox.Run,
-		parse:      sanitizer.Parse,
-		compare:    claim.Compare,
-		secret:     newSecret,
-		watchBin:   ensureWatchBin,
-		sourceLine: source.Line,
+		runtime:     sandbox.Runtime,
+		sandboxRun:  sandbox.Run,
+		startHelper: startHelper,
+		parse:       sanitizer.Parse,
+		compare:     claim.Compare,
+		secret:      newSecret,
+		watchBin:    ensureWatchBin,
+		replayBin:   ensureReplayBin,
+		sourceLine:  source.Line,
 	}
 }
 
@@ -245,21 +249,26 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 	}
 	s.Mounts = append(s.Mounts, sandbox.Mount{Source: wbin, Target: WatchPath, ReadOnly: true})
 
-	// If the reproducer uses loopback servers, start a helper container
-	// that runs the replay servers. The program container shares its
-	// network namespace (loopback only, no external access).
+	// If the reproducer uses loopback servers, each run gets its own
+	// helper container that runs the replay servers, and the program
+	// shares its network namespace (loopback only, no external access).
+	var helper *sandbox.Spec
+	extraMB := 0
 	if len(repro.Run.Servers) > 0 {
-		h, err := startHelper(ctx, cacheDir, repro.Run.Servers, pocDir)
+		rbin, err := d.replayBin(ctx, cacheDir)
+		if err != nil {
+			return nil, fmt.Errorf("runner: helper: replay binary: %w", err)
+		}
+		hs, err := prepareHelper(repro.Run.Servers, rbin, pocDir)
 		if err != nil {
 			return nil, fmt.Errorf("runner: %w", err)
 		}
-		defer h.cleanup(ctx)
-		s.NetworkContainer = h.name
+		helper, extraMB = &hs, hs.MemoryMB
 	}
 
 	n := repeat(repro.Run.Repeat)
-	par := parallelRuns(o.Parallel, n, len(repro.Run.Servers) > 0, s)
-	if res.Runs, err = runAll(ctx, d, cacheDir, s, n, par); err != nil {
+	par := parallelRuns(o.Parallel, n, extraMB, s)
+	if res.Runs, err = runAll(ctx, d, cacheDir, s, helper, n, par); err != nil {
 		return nil, err
 	}
 
@@ -646,11 +655,11 @@ func checkCmd(cmd, outputs []string) error {
 // returns the outcomes in run order. Every run has its own container and
 // report channel, so runs do not see each other. The first error stops the
 // runs still going and is returned.
-func runAll(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, n, par int) ([]result.RunOutcome, error) {
+func runAll(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec, n, par int) ([]result.RunOutcome, error) {
 	outs := make([]result.RunOutcome, n)
 	if par <= 1 {
 		for i := range outs {
-			ro, err := runOnce(ctx, d, cacheDir, s)
+			ro, err := runOnce(ctx, d, cacheDir, s, helper)
 			if err != nil {
 				return nil, err
 			}
@@ -677,7 +686,7 @@ start:
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			ro, err := runOnce(rctx, d, cacheDir, s)
+			ro, err := runOnce(rctx, d, cacheDir, s, helper)
 			if err != nil {
 				mu.Lock()
 				if firstErr == nil {
@@ -701,17 +710,12 @@ start:
 }
 
 // parallelRuns is how many of the n runs go at the same time.
-func parallelRuns(want, n int, servers bool, s sandbox.Spec) int {
-	switch {
-	case servers:
-		// The runs would share the helper's loopback, and two copies of
-		// a program that listens on a port would get in each other's way.
-		return 1
-	case want > 0:
+// extraMB is memory each run needs on top of its own limit: its helper.
+func parallelRuns(want, n, extraMB int, s sandbox.Spec) int {
+	if want > 0 {
 		return min(want, n)
-	default:
-		return autoParallel(n, s.CPUs, s.MemoryMB, runtime.NumCPU(), memAvailableMB())
 	}
+	return autoParallel(n, s.CPUs, s.MemoryMB+extraMB, runtime.NumCPU(), memAvailableMB())
 }
 
 // autoParallel picks how many runs go at the same time: enough to use
@@ -766,9 +770,9 @@ var ErrSanitizerStart = errors.New("the sanitizer could not start the program in
 // sanitizer stops with a CHECK failure before the program runs. Such a
 // start says nothing about the program, so it is tried again in a new
 // container, at most MaxSanitizerStarts times.
-func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec) (result.RunOutcome, error) {
+func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec) (result.RunOutcome, error) {
 	for try := 1; ; try++ {
-		ro, restart, err := runAttempt(ctx, d, cacheDir, s)
+		ro, restart, err := runAttempt(ctx, d, cacheDir, s, helper)
 		if err != nil || !restart {
 			return ro, err
 		}
@@ -780,7 +784,18 @@ func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec) (resu
 
 // runAttempt is one start of runOnce. restart is set when the sanitizer
 // could not start the program.
-func runAttempt(ctx context.Context, d deps, cacheDir string, s sandbox.Spec) (ro result.RunOutcome, restart bool, err error) {
+//
+// When helper is set, the attempt starts its own helper container from it
+// and runs the program in the helper's network namespace.
+func runAttempt(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec) (ro result.RunOutcome, restart bool, err error) {
+	if helper != nil {
+		name, stop, err := d.startHelper(ctx, *helper)
+		if err != nil {
+			return result.RunOutcome{}, false, fmt.Errorf("runner: %w", err)
+		}
+		defer stop()
+		s.NetworkContainer = name
+	}
 	token, code, err := d.secret()
 	if err != nil {
 		return result.RunOutcome{}, false, fmt.Errorf("runner: secret: %w", err)

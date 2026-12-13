@@ -67,6 +67,21 @@ func MSanInput() string {
 	return filepath.Join(FixtureDir(), "msan", "input.bin")
 }
 
+// NewTinyparseNetRepo creates a repo with the same three commits for the
+// network version of tinyparse: it asks a server on loopback for a record
+// and copies the name, up to 64 bytes, into a 16 byte heap buffer. The fix
+// refuses names longer than 16 bytes. The reply that sets it off is
+// NetReply; the program sends "GET\n" first.
+func NewTinyparseNetRepo(t testing.TB) Tinyparse {
+	t.Helper()
+	return newRepo(t, filepath.Join(FixtureDir(), "net"))
+}
+
+// NetReply returns the server reply with a 64 byte name.
+func NetReply() string {
+	return filepath.Join(FixtureDir(), "net", "reply.bin")
+}
+
 // newRepo builds Vuln, Fix and Revert from src/vuln and src/fixed, with the
 // fixture Makefile.
 func newRepo(t testing.TB, src string) Tinyparse {

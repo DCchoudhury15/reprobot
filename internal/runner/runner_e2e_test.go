@@ -624,6 +624,70 @@ limits:`)
 	wantState(t, check(t, f.RepoDir, cache, f.Vuln, msan("heap-buffer-overflow")), result.ReproducedDifferent)
 }
 
+// serverReport turns the tinyparse report into one for the network
+// version: the program asks a loopback server, scripted by the reporter,
+// for the record that overflows its name buffer.
+func serverReport(t *testing.T, repro string) {
+	t.Helper()
+	b, err := os.ReadFile(testutil.NetReply())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(repro), "reply.bin"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, repro, `cmd: ["bin/tinyparse", "poc/input.bin"]`, `cmd: ["bin/tinyparse", "8080"]`)
+	edit(t, repro, "  repeat: 3\n", `  repeat: 3
+  servers:
+    - port: 8080
+      steps:
+        - read: line
+        - send: reply.bin
+        - close: true
+`)
+	edit(t, repro, "  - input.bin", "  - reply.bin")
+	edit(t, repro, "frame: parse_header", "frame: parse_reply")
+	edit(t, repro, "The memcpy in parse_header in tinyparse.c copies up to 255 bytes into a\n    16 byte heap buffer.",
+		"parse_reply in tinyparse.c copies a name of up to 255 bytes from the\n    server's reply into a 16 byte heap buffer.")
+}
+
+// Reports that need a loopback server: every run gets its own helper
+// container with the reporter's scripted server, the runs go at the same
+// time, the fix flips the verdict, and no helper is left behind.
+func TestE2EServers(t *testing.T) {
+	f := testutil.NewTinyparseNetRepo(t)
+	cache := t.TempDir()
+	runIt := func(commit string, parallel int) *result.Result {
+		t.Helper()
+		projectPath, reproPath := testutil.WriteInputs(t, f.RepoDir, commit)
+		serverReport(t, reproPath)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		res, err := Run(ctx, Options{ProjectPath: projectPath, ReproPath: reproPath, CacheDir: cache, Parallel: parallel})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		t.Logf("%s: %s", res.State, res.Reason)
+		return res
+	}
+
+	vuln := runIt(f.Vuln, 3)
+	wantState(t, vuln, result.ReproducedAsClaimed)
+	if vuln.Crashed != 3 || vuln.Crash.Kind != "heap-buffer-overflow" ||
+		!strings.Contains(vuln.Crash.SignatureText, "parse_reply|fetch|main") {
+		t.Fatalf("crashed %d of 3, crash %+v", vuln.Crashed, vuln.Crash)
+	}
+	wantState(t, runIt(f.Fix, 3), result.NotReproduced)
+	revert := runIt(f.Revert, 1)
+	wantState(t, revert, result.ReproducedAsClaimed)
+	if revert.Crash.Signature != vuln.Crash.Signature {
+		t.Errorf("revert signature %q, want %q", revert.Crash.Signature, vuln.Crash.Signature)
+	}
+	if out, _ := exec.Command("docker", "ps", "-a", "-q", "--filter", "label=reprobot=1").Output(); len(strings.Fields(string(out))) != 0 {
+		t.Errorf("containers left behind: %s", out)
+	}
+}
+
 // buildReprobot builds cmd/reprobot into a new dir outside the source tree.
 func buildReprobot(t *testing.T, cgo string) string {
 	t.Helper()

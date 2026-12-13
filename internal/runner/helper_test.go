@@ -4,9 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/DCchoudhury15/reprobot/internal/sandbox"
 )
 
 // buildStatic builds the crash check as a small static program.
@@ -113,27 +115,27 @@ func TestIsModRoot(t *testing.T) {
 	}
 }
 
-func TestHelperArgs(t *testing.T) {
-	args := helperArgs("reprobot-x-helper", "/cache/bin/r", "/cache/tmp/poc-1")
-	joined := strings.Join(args, " ")
-	for _, want := range []string{
-		"--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
-		"--user=65534:65534", "--memory=256m", "--memory-swap=256m", "--pids-limit=64", "--cpus=1",
-		"--ulimit=core=0", "--label=reprobot=1",
-		"--volume=/cache/bin/r:/reprobot-replay:ro", "--volume=/cache/tmp/poc-1:/files:ro",
-	} {
-		if !strings.Contains(joined, want+" ") {
-			t.Errorf("helper args lack %s: %s", want, joined)
-		}
+func TestHelperSpec(t *testing.T) {
+	got := helperSpec("/cache/bin/r", "/cache/tmp/poc-1")
+	want := sandbox.Spec{
+		Image: helperImage,
+		Cmd:   []string{"/reprobot-replay", "-spec", "/files/.reprobot-servers.json", "-files", "/files"},
+		User:  "65534:65534",
+		Mounts: []sandbox.Mount{
+			{Source: "/cache/bin/r", Target: "/reprobot-replay", ReadOnly: true},
+			{Source: "/cache/tmp/poc-1", Target: "/files", ReadOnly: true},
+		},
+		CPUs:         1,
+		MemoryMB:     256,
+		PidsLimit:    64,
+		ReadOnlyRoot: true,
+		TmpfsMB:      8,
 	}
-	// The image and command come after every flag.
-	i := slices.Index(args, helperImage)
-	if i < 0 || args[i+1] != replayPath || strings.HasPrefix(args[len(args)-1], "--") {
-		t.Errorf("image and command: %q", args)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("helper spec\n got %+v\nwant %+v", got, want)
 	}
-	for _, a := range args[1:i] {
-		if !strings.HasPrefix(a, "--") {
-			t.Errorf("%q before the image is not a flag", a)
-		}
+	// No network of its own, and no way around it.
+	if got.Network || got.NetworkContainer != "" {
+		t.Error("the helper has a network")
 	}
 }

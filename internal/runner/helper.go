@@ -1,9 +1,7 @@
 package runner
 
 import (
-	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/hex"
@@ -19,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DCchoudhury15/reprobot/internal/sandbox"
 	"github.com/DCchoudhury15/reprobot/internal/spec"
 )
 
@@ -39,151 +38,62 @@ const helperReady = "READY"
 // helperStartTimeout limits how long we wait for the helper to print READY.
 const helperStartTimeout = 30 * time.Second
 
-// helper manages a replay helper container.
-type helper struct {
-	name string
-}
-
-// startHelper builds the replay binary (if needed), writes the server spec,
-// and starts a helper container that runs the replay servers. The program
-// container should use --network=container:<name> to share its network
-// namespace. The helper has no external network (network=none, only loopback).
-func startHelper(ctx context.Context, cacheDir string, servers []spec.Server, pocDir string) (*helper, error) {
-	bin, err := ensureReplayBin(ctx, cacheDir)
-	if err != nil {
-		return nil, fmt.Errorf("helper: build replay binary: %w", err)
-	}
-
-	// Write the spec JSON for the helper.
-	specJSON, err := json.Marshal(servers)
-	if err != nil {
-		return nil, fmt.Errorf("helper: marshal spec: %w", err)
-	}
-	specPath := filepath.Join(pocDir, ".reprobot-servers.json")
-	if err := os.WriteFile(specPath, specJSON, 0o644); err != nil {
-		return nil, fmt.Errorf("helper: write spec: %w", err)
-	}
-
-	name, err := helperContainerName()
-	if err != nil {
-		return nil, err
-	}
-
-	// Create and start the helper container.
-	args := helperArgs(name, bin, pocDir)
-	h := &helper{name: name}
-	// Create is not cut short by ctx: a killed client can leave the daemon
-	// to make the container after cleanup ran (see sandbox.Run).
-	cctx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	_, err = dockerCmd(cctx, args...)
-	cancelCreate()
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		// rm -f of a name that does not exist only returns an error.
-		h.cleanup(ctx)
-		return nil, fmt.Errorf("helper: create: %w", err)
-	}
-
-	// Start the container and wait for READY on stdout.
-	cmd := exec.CommandContext(ctx, "docker", "start", "-a", name)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		h.cleanup(ctx)
-		return nil, fmt.Errorf("helper: stdout pipe: %w", err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		h.cleanup(ctx)
-		return nil, fmt.Errorf("helper: start: %w", err)
-	}
-
-	ready := make(chan error, 1)
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			if strings.TrimSpace(sc.Text()) == helperReady {
-				ready <- nil
-				return
-			}
-		}
-		if err := sc.Err(); err != nil {
-			ready <- err
-		} else {
-			ready <- errors.New("helper: closed stdout without printing READY")
-		}
-	}()
-
-	select {
-	case err := <-ready:
-		if err != nil {
-			h.cleanup(ctx)
-			return nil, err
-		}
-	case <-time.After(helperStartTimeout):
-		h.cleanup(ctx)
-		return nil, errors.New("helper: timed out waiting for READY")
-	case <-ctx.Done():
-		h.cleanup(ctx)
-		return nil, ctx.Err()
-	}
-
-	return h, nil
-}
-
 // Limits of the helper container. It only serves a few scripted TCP
 // connections, but the program under test talks to it, so it is locked
 // down like a run: no network beyond loopback, no capabilities, a read-only
 // root, an unprivileged user, and small memory, pid and CPU limits.
 const (
-	helperUser      = RunUser
 	helperMemoryMB  = 256
 	helperPidsLimit = 64
-	helperCPUs      = "1"
+	helperCPUs      = 1
+	helperTmpfsMB   = 8
 )
 
-// helperArgs is the docker create command line of the helper container.
-func helperArgs(name, bin, pocDir string) []string {
-	return []string{
-		"create",
-		"--name=" + name,
-		"--label=reprobot=1",
-		"--log-driver=none",
-		"--network=none",
-		"--cap-drop=ALL",
-		"--security-opt=no-new-privileges",
-		"--read-only",
-		"--user=" + helperUser,
-		fmt.Sprintf("--memory=%dm", helperMemoryMB),
-		fmt.Sprintf("--memory-swap=%dm", helperMemoryMB),
-		fmt.Sprintf("--pids-limit=%d", helperPidsLimit),
-		"--cpus=" + helperCPUs,
-		"--ulimit=core=0",
-		fmt.Sprintf("--volume=%s:%s:ro", bin, replayPath),
-		fmt.Sprintf("--volume=%s:/files:ro", pocDir),
-		helperImage,
-		replayPath,
-		"-spec", "/files/.reprobot-servers.json",
-		"-files", "/files",
+// helperSpecFile is the server spec the helper reads, in the reporter
+// files dir.
+const helperSpecFile = ".reprobot-servers.json"
+
+// prepareHelper writes the server spec into pocDir and returns the spec of
+// a helper container that runs the replay binary bin. Each run starts its
+// own helper from it (see runAttempt) and shares its network namespace,
+// so runs never see each other's connections and can go at the same time.
+func prepareHelper(servers []spec.Server, bin, pocDir string) (sandbox.Spec, error) {
+	b, err := json.Marshal(servers)
+	if err != nil {
+		return sandbox.Spec{}, fmt.Errorf("helper: marshal spec: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(pocDir, helperSpecFile), b, 0o644); err != nil {
+		return sandbox.Spec{}, fmt.Errorf("helper: write spec: %w", err)
+	}
+	return helperSpec(bin, pocDir), nil
+}
+
+// helperSpec is the helper container: the replay servers, reading the
+// reporter files read-only.
+func helperSpec(bin, pocDir string) sandbox.Spec {
+	return sandbox.Spec{
+		Image: helperImage,
+		Cmd:   []string{replayPath, "-spec", "/files/" + helperSpecFile, "-files", "/files"},
+		User:  RunUser,
+		Mounts: []sandbox.Mount{
+			{Source: bin, Target: replayPath, ReadOnly: true},
+			{Source: pocDir, Target: "/files", ReadOnly: true},
+		},
+		CPUs:         helperCPUs,
+		MemoryMB:     helperMemoryMB,
+		PidsLimit:    helperPidsLimit,
+		ReadOnlyRoot: true,
+		TmpfsMB:      helperTmpfsMB,
 	}
 }
 
-// cleanup kills and removes the helper container.
-func (h *helper) cleanup(ctx context.Context) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	_, _ = dockerCmd(cctx, "kill", h.name)
-	_, _ = dockerCmd(cctx, "rm", "-f", h.name)
-}
-
-// helperContainerName returns a unique container name for a helper.
-func helperContainerName() (string, error) {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
+// startHelper starts one helper container and waits for its READY line.
+func startHelper(ctx context.Context, s sandbox.Spec) (name string, stop func(), err error) {
+	sv, err := sandbox.Start(ctx, s, helperReady, helperStartTimeout)
+	if err != nil {
+		return "", nil, fmt.Errorf("helper: %w", err)
 	}
-	return "reprobot-" + hex.EncodeToString(b) + "-helper", nil
+	return sv.Name, sv.Stop, nil
 }
 
 // ensureReplayBin returns a static binary that runs the replay servers.
@@ -374,18 +284,4 @@ func isModRoot(dir string) bool {
 		}
 	}
 	return false
-}
-
-// dockerCmd runs a docker command and returns its stdout.
-func dockerCmd(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if len(msg) > 512 {
-			msg = msg[len(msg)-512:]
-		}
-		return nil, fmt.Errorf("docker %s: %w: %s", args[0], err, msg)
-	}
-	return out, nil
 }

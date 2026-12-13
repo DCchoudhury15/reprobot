@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -359,6 +361,14 @@ func (f *fake) deps() deps {
 		watchBin: func(ctx context.Context, cacheDir string) (string, error) {
 			f.calls = append(f.calls, "watchBin")
 			return "/cache/bin/reprobot-watch", f.watchErr
+		},
+		replayBin: func(ctx context.Context, cacheDir string) (string, error) {
+			f.calls = append(f.calls, "replayBin")
+			return "/cache/bin/reprobot-replay", nil
+		},
+		startHelper: func(ctx context.Context, s sandbox.Spec) (string, func(), error) {
+			t.Error("a helper was started for a report without servers")
+			return "", nil, errors.New("no helper")
 		},
 	}
 }
@@ -1234,17 +1244,25 @@ func TestParallelRunErrorStopsTheRest(t *testing.T) {
 
 func TestParallelRuns(t *testing.T) {
 	s := sandbox.Spec{CPUs: 1, MemoryMB: 1024}
-	if got := parallelRuns(4, 5, true, s); got != 1 {
-		t.Errorf("with loopback servers: %d at a time, want 1", got)
+	// Runs with loopback servers each have their own helper, so they go
+	// at the same time like any other runs.
+	if got := parallelRuns(4, 5, helperMemoryMB, s); got != 4 {
+		t.Errorf("with loopback servers, asked for 4: got %d", got)
 	}
-	if got := parallelRuns(4, 5, false, s); got != 4 {
+	if got := parallelRuns(4, 5, 0, s); got != 4 {
 		t.Errorf("asked for 4: got %d", got)
 	}
-	if got := parallelRuns(8, 5, false, s); got != 5 {
+	if got := parallelRuns(8, 5, 0, s); got != 5 {
 		t.Errorf("asked for 8 of 5 runs: got %d", got)
 	}
-	if got := parallelRuns(0, 5, false, s); got < 1 || got > 5 {
+	if got := parallelRuns(0, 5, 0, s); got < 1 || got > 5 {
 		t.Errorf("auto: got %d", got)
+	}
+	// The helper's memory counts when the number is picked.
+	if memAvailableMB() > 0 {
+		if got := parallelRuns(0, 5, 1<<30, s); got != 1 {
+			t.Errorf("auto with a helper bigger than free memory: got %d, want 1", got)
+		}
 	}
 }
 
@@ -1483,4 +1501,107 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// helperLog records the helper containers a fake check starts and stops.
+type helperLog struct {
+	mu      sync.Mutex
+	started []string
+	live    map[string]bool
+	specs   []sandbox.Spec
+	maxLive int
+}
+
+func (h *helperLog) start(_ context.Context, s sandbox.Spec) (string, func(), error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	name := fmt.Sprintf("helper-%d", len(h.started))
+	h.started = append(h.started, name)
+	h.specs = append(h.specs, s)
+	h.live[name] = true
+	h.maxLive = max(h.maxLive, len(h.live))
+	return name, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if !h.live[name] {
+			panic("helper stopped twice: " + name)
+		}
+		delete(h.live, name)
+	}, nil
+}
+
+// Each run gets its own helper, joins its network namespace while the
+// helper is up, and the helper is gone when the run is.
+func TestRunServersOneHelperPerRun(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Servers = []spec.Server{{Port: 8080, Steps: []spec.Step{{Read: "line"}, {Send: "input.bin"}}}}
+	d := f.deps()
+	h := &helperLog{live: map[string]bool{}}
+	d.startHelper = h.start
+	var mu sync.Mutex
+	joined := map[string]bool{}
+	gate := make(chan struct{})
+	var arrived atomic.Int32
+	d.sandboxRun = func(_ context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		h.mu.Lock()
+		up := h.live[s.NetworkContainer]
+		h.mu.Unlock()
+		mu.Lock()
+		if !up || joined[s.NetworkContainer] {
+			t.Errorf("run joined %q: up %v, joined before %v", s.NetworkContainer, up, joined[s.NetworkContainer])
+		}
+		joined[s.NetworkContainer] = true
+		mu.Unlock()
+		// The three runs wait for each other: they go at the same time.
+		if arrived.Add(1) == 3 {
+			close(gate)
+		}
+		select {
+		case <-gate:
+		case <-time.After(10 * time.Second):
+			t.Error("the runs did not go at the same time")
+		}
+		return crashingRun(s)
+	}
+	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 3}, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != result.ReproducedAsClaimed || len(res.Runs) != 3 {
+		t.Fatalf("state %s, %d runs", res.State, len(res.Runs))
+	}
+	if len(h.started) != 3 || len(joined) != 3 || len(h.live) != 0 || h.maxLive != 3 {
+		t.Errorf("helpers started %v, joined %v, still up %v, most up at once %d", h.started, joined, h.live, h.maxLive)
+	}
+	pocDir := mountSource(t, h.specs[0], "/files")
+	if want := helperSpec("/cache/bin/reprobot-replay", pocDir); !reflect.DeepEqual(h.specs[0], want) {
+		t.Errorf("helper spec\n got %+v\nwant %+v", h.specs[0], want)
+	}
+	if !slices.Contains(f.calls, "replayBin") {
+		t.Error("the replay binary was not made ready")
+	}
+}
+
+// A helper that does not start is an infrastructure error, and the
+// helpers that did start are stopped.
+func TestRunServersHelperFails(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Servers = []spec.Server{{Port: 8080, Steps: []spec.Step{{Read: "line"}}}}
+	d := f.deps()
+	h := &helperLog{live: map[string]bool{}}
+	var n atomic.Int32
+	d.startHelper = func(ctx context.Context, s sandbox.Spec) (string, func(), error) {
+		if n.Add(1) == 2 {
+			return "", nil, errors.New("helper: service did not print READY within 30s")
+		}
+		return h.start(ctx, s)
+	}
+	d.sandboxRun = func(_ context.Context, s sandbox.Spec) (sandbox.Outcome, error) { return crashingRun(s) }
+	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, d)
+	if err == nil || !strings.Contains(err.Error(), "did not print READY") || res != nil {
+		t.Fatalf("got %v, %v", res, err)
+	}
+	if len(h.live) != 0 {
+		t.Errorf("helpers left up: %v", h.live)
+	}
 }
