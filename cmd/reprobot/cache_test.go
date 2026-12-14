@@ -41,6 +41,16 @@ func TestCachePrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	tree := filepath.Join(cache, "trees", "cccccccccccccccccccc-0")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "commit"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(tree, "commit"), now.Add(-50*24*time.Hour), now.Add(-50*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	run := func(args ...string) (string, string, int) {
 		var out, errOut bytes.Buffer
 		code := cacheCmd(args, &out, &errOut, now)
@@ -48,11 +58,11 @@ func TestCachePrune(t *testing.T) {
 	}
 
 	out, _, code := run("prune", "--cache", cache, "--dry-run")
-	if code != 0 || !strings.Contains(out, "aaaaaaaaaaaaaaaa  last used") || strings.Contains(out, "bbbb") || !strings.Contains(out, "would remove 1 builds, 3.0 MB") {
+	if code != 0 || !strings.Contains(out, "aaaaaaaaaaaaaaaa  last used") || strings.Contains(out, "bbbb") || !strings.Contains(out, "tree cccccccccccccccc  last used") || !strings.Contains(out, "would remove 1 builds and 1 build trees, 3.0 MB") {
 		t.Fatalf("dry run: exit %d\n%s", code, out)
 	}
 	out, _, code = run("prune", "--cache", cache, "--unused-for", "2d")
-	if code != 0 || !strings.Contains(out, "removed 1 builds, 3.0 MB") {
+	if code != 0 || !strings.Contains(out, "removed 1 builds and 1 build trees, 3.0 MB") {
 		t.Fatalf("prune: exit %d\n%s", code, out)
 	}
 	if _, err := os.Stat(filepath.Join(cache, "builds", "aaaaaaaaaaaaaaaaaaaa")); !os.IsNotExist(err) {

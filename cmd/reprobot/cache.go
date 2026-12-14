@@ -16,7 +16,8 @@ const cacheUsage = `usage: reprobot cache prune [--cache DIR] [--unused-for AGE]
 
 Removes cached builds that no check has used for AGE (default 30d). A
 build counts as used when it is made and each time a check finds it in the
-cache. Git mirrors stay.
+cache. Build trees kept for a profile's rebuild command go the same way,
+counted as used when a build keeps one. Git mirrors stay.
 
   --cache DIR       the cache dir (default $XDG_CACHE_HOME/reprobot, else
                     ~/.cache/reprobot; a worker uses DATA/cache)
@@ -61,15 +62,27 @@ func cacheCmd(args []string, stdout, stderr io.Writer, now time.Time) int {
 		return 1
 	}
 	var total int64
+	builds, trees := 0, 0
 	for _, p := range pruned {
 		total += p.Bytes
-		fmt.Fprintf(stdout, "%s  last used %s  %s\n", p.Key[:min(16, len(p.Key))], p.LastUsed.Format("2006-01-02"), size(p.Bytes))
+		what := ""
+		if p.Tree {
+			trees++
+			what = "tree "
+		} else {
+			builds++
+		}
+		fmt.Fprintf(stdout, "%s%s  last used %s  %s\n", what, p.Key[:min(16, len(p.Key))], p.LastUsed.Format("2006-01-02"), size(p.Bytes))
 	}
 	verb := "removed"
 	if *dry {
 		verb = "would remove"
 	}
-	fmt.Fprintf(stdout, "%s %d builds, %s\n", verb, len(pruned), size(total))
+	treeNote := ""
+	if trees > 0 {
+		treeNote = fmt.Sprintf(" and %d build trees", trees)
+	}
+	fmt.Fprintf(stdout, "%s %d builds%s, %s\n", verb, builds, treeNote, size(total))
 	return 0
 }
 

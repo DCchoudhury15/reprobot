@@ -60,7 +60,13 @@ type Project struct {
 
 // Profile is one way to build the project, for example with ASan.
 type Profile struct {
-	Build   string            `yaml:"build" json:"build"`
+	Build string `yaml:"build" json:"build"`
+	// Rebuild, when set, builds the next commit in the tree an earlier
+	// build of this profile left, with only the files that changed
+	// rewritten (for example "make -j2"). It must give the same outputs as
+	// Build would; when it fails, the commit is built again from a clean
+	// tree with Build.
+	Rebuild string            `yaml:"rebuild,omitempty" json:"rebuild,omitempty"`
 	Outputs []string          `yaml:"outputs" json:"outputs"`
 	Env     map[string]string `yaml:"env" json:"env"`
 }

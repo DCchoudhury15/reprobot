@@ -273,6 +273,7 @@ func TestLoadProjectAccepts(t *testing.T) {
 		{"half cpu", map[string]string{"cpus": "  cpus: 0.5"}},
 		{"nested output", map[string]string{"outputs": "    outputs: [build/bin/tinyparse]"}},
 		{"no env", map[string]string{"env": ""}},
+		{"rebuild", map[string]string{"outputs": "    rebuild: make\n    outputs: [tinyparse]"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,6 +302,7 @@ func TestLoadProjectRejects(t *testing.T) {
 		{"no profiles", map[string]string{"profiles": "profiles: {}", "asan": "", "build": "", "outputs": "", "env": ""}, "no profiles"},
 		{"bad profile name", map[string]string{"asan": "  ASan:"}, "profile name"},
 		{"build empty", map[string]string{"build": ""}, "profiles.asan.build is empty"},
+		{"rebuild blank", map[string]string{"outputs": "    rebuild: \"  \"\n    outputs: [tinyparse]"}, "profiles.asan.rebuild is blank"},
 		{"outputs empty", map[string]string{"outputs": "    outputs: []"}, "profiles.asan.outputs is empty"},
 		{"output absolute", map[string]string{"outputs": "    outputs: [/bin/sh]"}, "is absolute"},
 		{"output parent", map[string]string{"outputs": "    outputs: [../x]"}, `contains ".."`},

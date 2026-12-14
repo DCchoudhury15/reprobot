@@ -87,6 +87,58 @@ func TestPrune(t *testing.T) {
 	}
 }
 
+// fakeTree makes a kept build tree last used at t.
+func fakeTree(tb testing.TB, cache, name string, t time.Time) string {
+	tb.Helper()
+	slot := filepath.Join(cache, "trees", name)
+	if err := os.MkdirAll(filepath.Join(slot, "src"), 0o755); err != nil {
+		tb.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slot, "src", "a.o"), make([]byte, 100), 0o644); err != nil {
+		tb.Fatal(err)
+	}
+	commit := filepath.Join(slot, "commit")
+	if err := os.WriteFile(commit, []byte("sha\n"), 0o644); err != nil {
+		tb.Fatal(err)
+	}
+	if err := os.Chtimes(commit, t, t); err != nil {
+		tb.Fatal(err)
+	}
+	return slot
+}
+
+func TestPruneTrees(t *testing.T) {
+	cache := t.TempDir()
+	now := time.Now()
+	build := fakeEntry(t, cache, "build", now.Add(-50*24*time.Hour), 10)
+	oldTree := fakeTree(t, cache, "aaaa-0", now.Add(-40*24*time.Hour))
+	newTree := fakeTree(t, cache, "aaaa-1", now.Add(-time.Hour))
+	// Another profile's tree, while one of its builds holds its lock.
+	busyTree := fakeTree(t, cache, "bbbb-0", now.Add(-60*24*time.Hour))
+	unlock, ok := tryLock(filepath.Join(cache, "trees", "bbbb.lock"))
+	if !ok {
+		t.Fatal("lock")
+	}
+	defer unlock()
+	// Taken trees and temp dirs have no commit file and are not pruned.
+	if err := os.MkdirAll(filepath.Join(cache, "trees", ".tmp-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Prune(cache, now.Add(-30*24*time.Hour), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Key != "build" || got[0].Tree || got[1].Key != "aaaa-0" || !got[1].Tree || got[1].Bytes < 100 {
+		t.Fatalf("pruned %+v", got)
+	}
+	for p, gone := range map[string]bool{build: true, oldTree: true, newTree: false, busyTree: false} {
+		if _, err := os.Stat(p); os.IsNotExist(err) != gone {
+			t.Errorf("%s: removed %v, want %v", filepath.Base(p), !gone, gone)
+		}
+	}
+}
+
 // A cache hit marks the build as used, so Prune keeps builds in use.
 func TestCacheHitMarksBuildUsed(t *testing.T) {
 	requireDocker(t)

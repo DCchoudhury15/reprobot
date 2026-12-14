@@ -294,6 +294,30 @@ func TestBuildFailureIsRemembered(t *testing.T) {
 	}
 }
 
+// A build that ran to its end but left an output out is remembered like a
+// failed one.
+func TestBuildMissingOutputIsRemembered(t *testing.T) {
+	var runs atomic.Int32
+	b := &Builder{CacheDir: t.TempDir(), FailureTTL: time.Minute}
+	b.run = func(context.Context, sandbox.Spec) (sandbox.Outcome, error) {
+		runs.Add(1)
+		return sandbox.Outcome{}, nil // exit 0, built nothing
+	}
+	requireDocker(t)
+	f := testutil.NewTinyparseRepo(t)
+	p := tinyparseProject(t, f.RepoDir)
+	mirror, sha := resolve(t, b.CacheDir, f.RepoDir, f.Vuln)
+	for i := 1; i <= 2; i++ {
+		_, err := b.Build(context.Background(), p, "asan", sha, mirror)
+		if !errors.Is(err, ErrBuildFailed) || !strings.Contains(err.Error(), "was not built") {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+		if got := runs.Load(); got != 1 {
+			t.Fatalf("attempt %d: %d builds ran, want 1", i, got)
+		}
+	}
+}
+
 // A build that hit a limit is not remembered: it may pass on a quieter
 // machine.
 func TestBuildTimeoutIsNotRemembered(t *testing.T) {
@@ -411,7 +435,7 @@ func TestLogTail(t *testing.T) {
 func TestBuildSpec(t *testing.T) {
 	p := &spec.Project{Image: "img"}
 	prof := spec.Profile{Build: "make", Env: map[string]string{"CC": "clang"}}
-	s := buildSpec(p, prof, "/x/src")
+	s := buildSpec(p, prof, prof.Build, "/x/src")
 	if s.Network || !s.ReadOnlyRoot || s.TmpfsMB != 512 || s.WorkDir != "/src" {
 		t.Errorf("spec = %+v", s)
 	}
@@ -428,9 +452,20 @@ func TestBuildSpec(t *testing.T) {
 		t.Errorf("cmd = %q", s.Cmd)
 	}
 	p.Limits = spec.Limits{CPUs: 1.5, MemoryMB: 512, BuildTimeoutSeconds: 60}
-	s = buildSpec(p, prof, "/x/src")
+	s = buildSpec(p, prof, prof.Build, "/x/src")
 	if s.CPUs != 1.5 || s.MemoryMB != 512 || s.Timeout != time.Minute {
 		t.Errorf("limits: cpus %v mem %d timeout %v", s.CPUs, s.MemoryMB, s.Timeout)
+	}
+}
+
+// Adding the rebuild field must not change the key of a profile without
+// one, or every cached build would be built again. The value was computed
+// before the field existed.
+func TestKeyWithoutRebuildIsUnchanged(t *testing.T) {
+	prof := spec.Profile{Build: "make", Outputs: []string{"tinyparse"}, Env: map[string]string{"A": "1"}}
+	got := Key("tinyparse", "0123456789abcdef0123456789abcdef01234567", "asan", prof, "sha256:1")
+	if want := "02323d8f8d41fb7e91263ee9905619733963702c8e69124f7a38e69a6ef6c250"; got != want {
+		t.Errorf("Key = %s, want %s", got, want)
 	}
 }
 
@@ -469,6 +504,7 @@ func TestKey(t *testing.T) {
 	withEnv := func(env map[string]string) spec.Profile { p := base; p.Env = env; return p }
 	withBuild := func(b string) spec.Profile { p := base; p.Build = b; return p }
 	withOutputs := func(o ...string) spec.Profile { p := base; p.Outputs = o; return p }
+	withRebuild := func(r string) spec.Profile { p := base; p.Rebuild = r; return p }
 	changed := map[string]string{
 		"project":      key("other", "aaa", "asan", base, "sha256:1"),
 		"commit":       key("tinyparse", "bbb", "asan", base, "sha256:1"),
@@ -479,6 +515,7 @@ func TestKey(t *testing.T) {
 		"env name":     key("tinyparse", "aaa", "asan", withEnv(map[string]string{"ASAN_OPTIONS": "detect_leaks=0", "CXX": "gcc", "Z": "1"}), "sha256:1"),
 		"env removed":  key("tinyparse", "aaa", "asan", withEnv(map[string]string{"ASAN_OPTIONS": "detect_leaks=0", "CC": "gcc"}), "sha256:1"),
 		"image":        key("tinyparse", "aaa", "asan", base, "sha256:2"),
+		"rebuild":      key("tinyparse", "aaa", "asan", withRebuild("make"), "sha256:1"),
 	}
 	seen := map[string]string{k: "base"}
 	for what, got := range changed {

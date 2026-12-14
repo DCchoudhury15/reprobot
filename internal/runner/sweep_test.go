@@ -34,6 +34,9 @@ func TestSweep(t *testing.T) {
 		{"git/0123.git", true, old, false},
 		{"git/0123.lock", false, old, false},
 		{"tmp/other", true, old, false},
+		{"trees/.tmp-1", true, old, true},
+		{"trees/.tmp-2", true, recent, false},
+		{"trees/abcd-0", true, old, false}, // a kept tree; prune handles it
 	}
 	for _, e := range entries {
 		p := filepath.Join(cache, e.path)

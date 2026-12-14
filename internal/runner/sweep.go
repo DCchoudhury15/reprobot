@@ -17,7 +17,7 @@ const staleAge = 24 * time.Hour
 // sweepPatterns are the temp entries of the cache dir: reporter files and
 // report dirs of runs, build work dirs, half written helper binaries and
 // half cloned git mirrors.
-var sweepPatterns = []string{"tmp/poc-*", "tmp/out-*", "builds/.tmp-*", "bin/.*", "git/.clone-*"}
+var sweepPatterns = []string{"tmp/poc-*", "tmp/out-*", "builds/.tmp-*", "bin/.*", "git/.clone-*", "trees/.tmp-*"}
 
 // swept holds the cache dirs this process has swept.
 var swept sync.Map

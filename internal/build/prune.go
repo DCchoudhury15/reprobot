@@ -11,9 +11,11 @@ import (
 	"time"
 )
 
-// Pruned is one build that Prune removed, or would remove in a dry run.
+// Pruned is one build, or one kept build tree, that Prune removed or
+// would remove in a dry run.
 type Pruned struct {
 	Key      string
+	Tree     bool // a build tree kept for rebuilds, not a build
 	LastUsed time.Time
 	Bytes    int64
 }
@@ -22,9 +24,25 @@ type Pruned struct {
 // since before. A build counts as used when it is made and every time a
 // check finds it in the cache. A build whose key is locked (being built
 // right now) is left alone. With dryRun it only says what it would
-// remove. Builds are listed oldest first.
+// remove. Kept build trees go the same way: a tree counts as used when a
+// build keeps it. Builds and trees are listed oldest first.
 func Prune(cacheDir string, before time.Time, dryRun bool) ([]Pruned, error) {
-	dir := filepath.Join(cacheDir, "builds")
+	builds, err := prune(filepath.Join(cacheDir, "builds"), "done", false, before, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	trees, err := prune(filepath.Join(cacheDir, "trees"), "commit", true, before, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	out := append(builds, trees...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].LastUsed.Before(out[j].LastUsed) })
+	return out, nil
+}
+
+// prune removes the entries of dir whose marker file is older than before.
+// A build entry is locked by <key>.lock, a tree <tkey>-<n> by <tkey>.lock.
+func prune(dir, marker string, trees bool, before time.Time, dryRun bool) ([]Pruned, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -39,13 +57,21 @@ func Prune(cacheDir string, before time.Time, dryRun bool) ([]Pruned, error) {
 			continue
 		}
 		entry := filepath.Join(dir, key)
-		st, err := os.Stat(filepath.Join(entry, "done"))
+		st, err := os.Stat(filepath.Join(entry, marker))
 		if err != nil || !st.ModTime().Before(before) {
 			continue
 		}
-		p := Pruned{Key: key, LastUsed: st.ModTime(), Bytes: dirSize(entry)}
+		lock := key
+		if trees {
+			i := strings.LastIndexByte(key, '-')
+			if i < 0 {
+				continue
+			}
+			lock = key[:i]
+		}
+		p := Pruned{Key: key, Tree: trees, LastUsed: st.ModTime(), Bytes: dirSize(entry)}
 		if !dryRun {
-			unlock, ok := tryLock(filepath.Join(dir, key+".lock"))
+			unlock, ok := tryLock(filepath.Join(dir, lock+".lock"))
 			if !ok {
 				continue
 			}
@@ -59,7 +85,6 @@ func Prune(cacheDir string, before time.Time, dryRun bool) ([]Pruned, error) {
 		}
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].LastUsed.Before(out[j].LastUsed) })
 	return out, nil
 }
 

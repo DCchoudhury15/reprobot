@@ -265,6 +265,9 @@ func (p *Project) validate(v *invalid) {
 		if strings.TrimSpace(prof.Build) == "" {
 			v.add("profiles.%s.build is empty", name)
 		}
+		if prof.Rebuild != "" && strings.TrimSpace(prof.Rebuild) == "" {
+			v.add("profiles.%s.rebuild is blank", name)
+		}
 		if len(prof.Outputs) == 0 {
 			v.add("profiles.%s.outputs is empty", name)
 		}

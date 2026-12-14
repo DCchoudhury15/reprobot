@@ -5,7 +5,10 @@
 //
 //	builds/<key>/bin   profile outputs
 //	builds/<key>/done  marker, written before the entry is renamed into place
+//	builds/<key>/rebuilt_from  the commit whose tree the build started from,
+//	                   when it used a profile's rebuild command
 //	builds/<key>.lock  flock that serializes builds of one key
+//	trees/             build trees kept for rebuilds (see tree.go)
 //
 // The done marker's mtime is the last time a check used the build; Prune
 // removes builds no check has used for a while.
@@ -66,6 +69,9 @@ type Output struct {
 	LogTail     string
 	ImageDigest string
 	Runtime     string // runsc | runc
+	// RebuiltFrom is the commit whose build tree this build started from,
+	// with the profile's rebuild command; empty for a clean build.
+	RebuiltFrom string
 }
 
 // SourceDir is where the build sees the source tree. Sanitizer frames name
@@ -110,6 +116,11 @@ func Key(projectID, sha, profileName string, profile spec.Profile, imageDigest s
 		putString(h, profile.Env[k])
 	}
 	putString(h, imageDigest)
+	// Only when set, so keys of profiles without one stay as they were.
+	if profile.Rebuild != "" {
+		putString(h, "rebuild")
+		putString(h, profile.Rebuild)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -163,6 +174,7 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	hit := Output{BinDir: filepath.Join(entry, "bin"), Key: key, CacheHit: true, ImageDigest: digest, Runtime: rt}
 	if isDone(entry) {
 		markUsed(entry)
+		hit.RebuiltFrom = rebuiltFrom(entry)
 		return hit, nil
 	}
 
@@ -177,6 +189,7 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	// Another builder may have finished this key while we waited.
 	if isDone(entry) {
 		markUsed(entry)
+		hit.RebuiltFrom = rebuiltFrom(entry)
 		return hit, nil
 	}
 	if f, ok := recentFailure(key, b.FailureTTL); ok {
@@ -188,27 +201,6 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 		return Output{}, err
 	}
 	defer removeAll(work)
-	srcDir := filepath.Join(work, "src")
-	if err := source.Export(ctx, mirrorDir, sha, srcDir); err != nil {
-		return Output{}, err
-	}
-
-	res, err := b.runner()(ctx, buildSpec(p, prof, srcDir))
-	if err != nil {
-		return Output{}, fmt.Errorf("build sandbox: %w", err)
-	}
-	out.LogTail = logTail(res.Stdout, res.Stderr)
-	switch {
-	case res.TimedOut:
-		return out, fmt.Errorf("%w: timed out", ErrBuildFailed)
-	case res.OOMKilled:
-		return out, fmt.Errorf("%w: out of memory", ErrBuildFailed)
-	case res.StartError != "":
-		return out, fmt.Errorf("%w: %s", ErrBuildFailed, res.StartError)
-	case res.ExitCode != 0:
-		return b.fail(out, fmt.Errorf("%w: exit code %d", ErrBuildFailed, res.ExitCode))
-	}
-
 	stage := filepath.Join(work, "entry")
 	binDir := filepath.Join(stage, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -221,8 +213,49 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	if err := os.Chmod(binDir, 0o755); err != nil {
 		return Output{}, err
 	}
-	if err := copyOutputs(srcDir, binDir, prof.Outputs); err != nil {
-		return b.fail(out, fmt.Errorf("%w: %v", ErrBuildFailed, err))
+
+	srcDir := filepath.Join(work, "src")
+	tkey, from := "", ""
+	if strings.TrimSpace(prof.Rebuild) != "" {
+		tkey = treeKey(p.ID, profileName, prof, digest)
+		if from, err = b.fromTree(ctx, cacheDir, tkey, mirrorDir, sha, srcDir); err != nil {
+			return Output{}, err
+		}
+	}
+	if from != "" {
+		out.LogTail, _, err = b.compile(ctx, p, prof, prof.Rebuild, srcDir, binDir)
+		if err != nil && (!errors.Is(err, ErrBuildFailed) || ctx.Err() != nil) {
+			return out, err
+		}
+		if err != nil {
+			// The kept tree may be what broke the build: build again from a
+			// clean tree, so a rebuild never turns a good commit into a
+			// failed one.
+			from = ""
+			removeAll(srcDir)
+			if err := emptyDir(binDir); err != nil {
+				return Output{}, err
+			}
+		}
+	}
+	if from == "" {
+		if err := source.Export(ctx, mirrorDir, sha, srcDir); err != nil {
+			return Output{}, err
+		}
+		var remember bool
+		out.LogTail, remember, err = b.compile(ctx, p, prof, prof.Build, srcDir, binDir)
+		if err != nil {
+			if remember {
+				return b.fail(out, err)
+			}
+			return out, err
+		}
+	}
+
+	if from != "" {
+		if err := os.WriteFile(filepath.Join(stage, "rebuilt_from"), []byte(from+"\n"), 0o644); err != nil {
+			return Output{}, err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(stage, "done"), []byte(key+"\n"), 0o644); err != nil {
 		return Output{}, err
@@ -235,8 +268,80 @@ func (b *Builder) Build(ctx context.Context, p *spec.Project, profileName, sha, 
 	if err := os.Rename(stage, entry); err != nil {
 		return Output{}, err
 	}
+	if tkey != "" {
+		// Best effort: without it the next build is a clean one.
+		_ = keepTree(ctx, cacheDir, tkey, sha, srcDir)
+	}
 	out.BinDir = hit.BinDir
+	out.RebuiltFrom = from
 	return out, nil
+}
+
+// fromTree puts the kept tree of tkey closest to sha at srcDir, updated to
+// sha, and returns the commit it was built at. It returns "" when there is
+// no tree to start from, or the tree could not be updated: then srcDir does
+// not exist and the build starts clean.
+func (b *Builder) fromTree(ctx context.Context, cacheDir, tkey, mirrorDir, sha, srcDir string) (string, error) {
+	from, err := takeTree(ctx, cacheDir, tkey, mirrorDir, sha, srcDir)
+	if err == nil && from != "" {
+		err = source.Update(ctx, mirrorDir, from, sha, srcDir)
+	}
+	if err != nil {
+		removeAll(srcDir)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
+	}
+	return from, nil
+}
+
+// compile runs cmd in srcDir and copies the profile outputs into binDir.
+// On failure, remember says whether the build ran to its end, so that
+// FailureTTL may give the same failure again.
+func (b *Builder) compile(ctx context.Context, p *spec.Project, prof spec.Profile, cmd, srcDir, binDir string) (tail string, remember bool, err error) {
+	res, err := b.runner()(ctx, buildSpec(p, prof, cmd, srcDir))
+	if err != nil {
+		return "", false, fmt.Errorf("build sandbox: %w", err)
+	}
+	tail = logTail(res.Stdout, res.Stderr)
+	switch {
+	case res.TimedOut:
+		return tail, false, fmt.Errorf("%w: timed out", ErrBuildFailed)
+	case res.OOMKilled:
+		return tail, false, fmt.Errorf("%w: out of memory", ErrBuildFailed)
+	case res.StartError != "":
+		return tail, false, fmt.Errorf("%w: %s", ErrBuildFailed, res.StartError)
+	case res.ExitCode != 0:
+		return tail, true, fmt.Errorf("%w: exit code %d", ErrBuildFailed, res.ExitCode)
+	}
+	if err := copyOutputs(srcDir, binDir, prof.Outputs); err != nil {
+		return tail, true, fmt.Errorf("%w: %v", ErrBuildFailed, err)
+	}
+	return tail, false, nil
+}
+
+// rebuiltFrom reads the commit a cached build started from, if any.
+func rebuiltFrom(entry string) string {
+	b, err := os.ReadFile(filepath.Join(entry, "rebuilt_from"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// emptyDir removes everything inside dir.
+func emptyDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // failures holds recent build failures by cache key, for FailureTTL.
@@ -296,7 +401,7 @@ func (b *Builder) runner() func(context.Context, sandbox.Spec) (sandbox.Outcome,
 // buildSpec is the sandbox for one build: no network, read-only root, the
 // source tree at /src as the only writable mount, run as the current user
 // so every file it creates stays removable.
-func buildSpec(p *spec.Project, prof spec.Profile, srcDir string) sandbox.Spec {
+func buildSpec(p *spec.Project, prof spec.Profile, cmd, srcDir string) sandbox.Spec {
 	cpus := p.Limits.CPUs
 	if cpus <= 0 {
 		cpus = DefaultCPUs
@@ -315,7 +420,7 @@ func buildSpec(p *spec.Project, prof spec.Profile, srcDir string) sandbox.Spec {
 	}
 	return sandbox.Spec{
 		Image:        p.Image,
-		Cmd:          []string{"sh", "-c", prof.Build},
+		Cmd:          []string{"sh", "-c", cmd},
 		User:         fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		Env:          env,
 		WorkDir:      SourceDir,
