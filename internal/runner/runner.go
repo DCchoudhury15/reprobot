@@ -215,12 +215,17 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 	})
 	out, err := d.build(ctx, cacheDir, project, repro.Profile, sha, mirror)
 	if !slow.Stop() {
-		o.progress("build of %s finished in %s", short(sha), time.Since(began).Round(time.Second))
+		from := ""
+		if out.RebuiltFrom != "" {
+			from = ", rebuilt from " + short(out.RebuiltFrom)
+		}
+		o.progress("build of %s finished in %s%s", short(sha), time.Since(began).Round(time.Second), from)
 	}
 	res.Inputs.ImageDigest = out.ImageDigest
 	res.Inputs.BuildCacheKey = out.Key
 	res.Inputs.SandboxRuntime = out.Runtime
 	res.BuildCacheHit = out.CacheHit
+	res.BuildRebuiltFrom = out.RebuiltFrom
 	if errors.Is(err, build.ErrBuildFailed) {
 		res.BuildLogTail = out.LogTail
 		return done(result.BuildFailed, fmt.Sprintf("profile %q did not build at %s", repro.Profile, short(sha)))

@@ -1483,6 +1483,28 @@ func TestProgressOnSlowBuilds(t *testing.T) {
 	if out, _ := slowBuild(2 * time.Millisecond); out != "" {
 		t.Errorf("cached build: progress %q, want none", out)
 	}
+
+	// A rebuild says which tree it started from, and the result keeps it.
+	f := newFake(t)
+	d := f.deps()
+	orig := d.build
+	d.build = func(ctx context.Context, cacheDir string, p *spec.Project, profile, sha, mirror string) (build.Output, error) {
+		time.Sleep(150 * time.Millisecond)
+		out, err := orig(ctx, cacheDir, p, profile, sha, mirror)
+		out.RebuiltFrom = "abcdef0123456789abcdef0123456789abcdef01"
+		return out, err
+	}
+	var buf syncBuffer
+	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1, Progress: &buf}, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "finished in 0s, rebuilt from abcdef0\n") {
+		t.Errorf("rebuild: progress %q", buf.String())
+	}
+	if res.BuildRebuiltFrom != "abcdef0123456789abcdef0123456789abcdef01" {
+		t.Errorf("BuildRebuiltFrom = %q", res.BuildRebuiltFrom)
+	}
 }
 
 // syncBuffer is a bytes.Buffer for writes from several goroutines.

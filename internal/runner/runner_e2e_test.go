@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -441,6 +442,57 @@ func TestE2EBisect(t *testing.T) {
 	b, err = Bisect(ctx, Run, CommitPath, nil, o, before, "v404")
 	if err != nil || b.Bisect != result.NoAnswer || !strings.Contains(b.Reason, "does not exist") {
 		t.Errorf("unknown good commit: %+v, %v", b, err)
+	}
+}
+
+// With a rebuild command the bisect starts most builds from an earlier
+// tree, and must find the same commit, and still see that the broken
+// commit does not build.
+func TestE2EBisectWithRebuild(t *testing.T) {
+	h := testutil.NewTinyparseHistory(t)
+	cache := t.TempDir()
+	bad := h.Commits[len(h.Commits)-1]
+	projectPath, reproPath := testutil.WriteInputs(t, h.RepoDir, bad)
+	const build = `build: make CFLAGS="-fsanitize=address -g -O1 -fno-omit-frame-pointer"`
+	edit(t, projectPath, build, build+"\n    rebuild: test -f tinyparse.c && make CFLAGS=\"-fsanitize=address -g -O1 -fno-omit-frame-pointer\"")
+	o := Options{ProjectPath: projectPath, ReproPath: reproPath, CacheDir: cache}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	before, err := Run(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, before, result.ReproducedAsClaimed)
+	var mu sync.Mutex
+	rebuilt := map[string]string{}
+	run := func(ctx context.Context, o Options) (*result.Result, error) {
+		res, err := Run(ctx, o)
+		if res != nil {
+			mu.Lock()
+			rebuilt[res.Inputs.Commit] = res.BuildRebuiltFrom
+			mu.Unlock()
+		}
+		return res, err
+	}
+	b, err := Bisect(ctx, run, CommitPath, Warm, o, before, h.Commits[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, s := range b.Steps {
+		t.Logf("%s %s %s rebuilt from %q", s.Commit[:12], s.Verdict, s.State, rebuilt[s.Commit])
+		if rebuilt[s.Commit] != "" {
+			n++
+		}
+		if s.Commit == h.Commits[h.Broken] && (s.Verdict != result.StepSkip || s.State != result.BuildFailed) {
+			t.Errorf("broken commit: %s %s", s.Verdict, s.State)
+		}
+	}
+	if b.Bisect != result.Found || b.FirstBad != h.Commits[h.BugAt] || b.LastGood != h.Commits[h.BugAt-1] {
+		t.Fatalf("bisect %s first_bad=%s last_good=%s: %s", b.Bisect, b.FirstBad, b.LastGood, b.Reason)
+	}
+	if n == 0 {
+		t.Error("no step was rebuilt from an earlier tree")
 	}
 }
 

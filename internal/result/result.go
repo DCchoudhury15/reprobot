@@ -85,7 +85,11 @@ type Result struct {
 	Crash         *Crash       `json:"crash,omitempty"`
 	ClaimFindings []string     `json:"claim_findings,omitempty"`
 	BuildCacheHit bool         `json:"build_cache_hit"`
-	BuildLogTail  string       `json:"build_log_tail,omitempty"`
-	StartedAt     time.Time    `json:"started_at"`
-	FinishedAt    time.Time    `json:"finished_at"`
+	// BuildRebuiltFrom is the commit whose build tree the build started
+	// from, when the profile has a rebuild command; empty for a clean
+	// build.
+	BuildRebuiltFrom string    `json:"build_rebuilt_from,omitempty"`
+	BuildLogTail     string    `json:"build_log_tail,omitempty"`
+	StartedAt        time.Time `json:"started_at"`
+	FinishedAt       time.Time `json:"finished_at"`
 }

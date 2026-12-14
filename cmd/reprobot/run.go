@@ -364,6 +364,9 @@ func printResult(w io.Writer, r *result.Result) {
 		}
 		line("cache hit", hit)
 	}
+	if from := r.BuildRebuiltFrom; from != "" {
+		line("build", "rebuilt from "+from[:min(7, len(from))])
+	}
 	if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() {
 		line("duration", r.FinishedAt.Sub(r.StartedAt).Round(100*time.Millisecond).String())
 	}

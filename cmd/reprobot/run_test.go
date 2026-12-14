@@ -155,10 +155,11 @@ func sampleResult() *result.Result {
 			Signature:     "f00d",
 			SignatureText: "heap-buffer-overflow parse_header parse_file main",
 		},
-		ClaimFindings: []string{`function "parse_blob" does not appear anywhere in the code at 3f2a9c1`},
-		BuildCacheHit: true,
-		StartedAt:     start,
-		FinishedAt:    start.Add(12300 * time.Millisecond),
+		ClaimFindings:    []string{`function "parse_blob" does not appear anywhere in the code at 3f2a9c1`},
+		BuildCacheHit:    true,
+		BuildRebuiltFrom: "1234567890abcdef1234567890abcdef12345678",
+		StartedAt:        start,
+		FinishedAt:       start.Add(12300 * time.Millisecond),
 	}
 }
 
@@ -178,6 +179,7 @@ func TestHumanOutput(t *testing.T) {
 		"image:     sha256:abc\n",
 		"runtime:   runc\n",
 		"cache hit: yes\n",
+		"build:     rebuilt from 1234567\n",
 		"duration:  12.3s\n",
 	} {
 		if !strings.Contains(got, want) {
