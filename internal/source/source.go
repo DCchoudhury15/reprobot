@@ -258,12 +258,8 @@ func extractTar(r io.Reader, dest string) error {
 			}
 		case tar.TypeSymlink:
 			link := h.Linkname
-			if link == "" || filepath.IsAbs(link) {
-				return fmt.Errorf("symlink %s -> %q leaves the tree", h.Name, link)
-			}
-			resolved := filepath.Join(filepath.Dir(rel), filepath.FromSlash(link))
-			if resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) {
-				return fmt.Errorf("symlink %s -> %q leaves the tree", h.Name, link)
+			if err := linkInside(h.Name, rel, link); err != nil {
+				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
