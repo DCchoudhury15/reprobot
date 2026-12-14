@@ -11,6 +11,7 @@ profiles:
       CFLAGS="-std=gnu17 -fsanitize=address -g -O1 -fno-omit-frame-pointer"
       LDFLAGS="-fsanitize=address"
       && make -j2
+    rebuild: make -j2
     outputs: [jq]
     env:
       ASAN_OPTIONS: detect_leaks=0:symbolize=1

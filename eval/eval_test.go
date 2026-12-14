@@ -227,8 +227,11 @@ func topFrame(c *result.Crash) string {
 
 func took(r *result.Result) string {
 	d := r.FinishedAt.Sub(r.StartedAt).Round(time.Second)
-	if r.BuildCacheHit {
+	switch {
+	case r.BuildCacheHit:
 		return d.String() + " (cached build)"
+	case r.BuildRebuiltFrom != "":
+		return d.String() + " (rebuilt from " + short(r.BuildRebuiltFrom) + ")"
 	}
 	return d.String()
 }

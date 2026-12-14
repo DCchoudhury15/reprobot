@@ -31,9 +31,12 @@ Needs Docker, git and network access to clone the project. Useful settings:
 
 Results: [libxml2/RESULTS.md](libxml2/RESULTS.md). Five CVEs, all reproduced
 on the vulnerable commit and all gone on the fix commit. Three false reports,
-none reproduced. A cold run (clone plus nine builds) takes about four to six
-minutes on a laptop; one build takes 25 to 35 seconds and a cached check 1 to
-2 seconds.
+none reproduced. A clean build takes about 20 seconds and a cached check
+under a second. Every project file sets `rebuild`, so a fix commit is built
+in the tree its vulnerable commit left: 1 to 5 seconds here. With the git
+mirrors already fetched, a cold run of all four projects took 464 s before
+`rebuild` and 200 s with it (libxml2 alone: 209 s and 73 s), with the same
+verdicts, signatures and crash lines.
 
 Each case is a folder in `libxml2/` with a `repro.yaml` and its input files.
 `libxml2/cases.yaml` lists the fix commit of each bug and where its input
