@@ -55,6 +55,7 @@ image: gcc:15                             # build and run image
 profiles:
   asan:
     build: make CFLAGS="-fsanitize=address -g -O1 -fno-omit-frame-pointer"
+    rebuild: make CFLAGS="-fsanitize=address -g -O1 -fno-omit-frame-pointer"  # optional
     outputs: [tinyparse]                  # copied into bin/
     env:
       ASAN_OPTIONS: detect_leaks=0:symbolize=1
@@ -80,6 +81,23 @@ limits:
    check or a bisect that asks for it again does not build it twice. A build
    that hit its time or memory limit is not remembered: it may pass when the
    machine is less busy.
+
+   A profile may also set `rebuild`, usually just the `make` part of
+   `build`. Then the source tree a build leaves, object files and all, is
+   kept (up to 3 per profile and image). The next build of that profile
+   takes the kept tree whose commit differs least from its own, rewrites
+   only the files that differ between the two commits, and runs `rebuild`
+   there, so make compiles only what changed. Files that did not change
+   keep their old times. The rewrite goes through an `os.Root` on the tree
+   and refuses paths under a symlink, so nothing a build left in the tree
+   can make reprobot write outside it. A tree more than 500 changed files
+   away is not used: big jumps are where an incremental build is most
+   likely to miss a build system change. When `rebuild` fails, the commit
+   is built again from a clean tree with `build`, and only that result
+   counts, so a stale tree can never turn a good commit into
+   `BUILD_FAILED`. The result names the commit a build started from
+   (`build_rebuilt_from`). A rebuild must give what `build` would; a
+   project whose build does not track its dependencies should not set it.
 4. **Run.** Every run gets a fresh sandbox: no network, read-only root,
    tmpfs for scratch, CPU, memory, pid and time limits, all capabilities
    dropped, no new privileges. Run `repeat` times. Several runs go at the

@@ -87,6 +87,12 @@ profiles:
     outputs: [tinyparse]
 limits: {cpus: 1, memory_mb: 1024, build_timeout_seconds: 300}
 ```
+
+A profile can also set `rebuild`, usually the `make` part of `build`. Then
+the next commit is built in the tree an earlier build left, with only the
+changed files rewritten, so make compiles only what changed. If `rebuild`
+fails, the commit is built again from a clean tree, and only that result
+counts.
 </details>
 
 ## Verdicts
@@ -139,9 +145,11 @@ vulnerable commit, then again on the fix commit. Only the commit changes.
 | PCRE2 | CVE-2026-86145 | heap-buffer-overflow | 🔴 reproduced | 🟢 gone |
 
 Nine fake reports, including a pasted sanitizer report that `xmllint` echoes
-back on stderr, all give 🟢 `NOT_REPRODUCED`. A build takes about 30 seconds
-and a check on a cached build about half a second: the runs go at the same
-time, and reprobot talks to Docker's API directly.
+back on stderr, all give 🟢 `NOT_REPRODUCED`. A clean build takes about 20
+seconds and a check on a cached build about half a second: the runs go at
+the same time, and reprobot talks to Docker's API directly. With `rebuild`
+set, a fix commit builds in 1 to 5 seconds from its vulnerable commit's
+tree, and the whole eval runs in 200 s instead of 464 s.
 Full results: [libxml2](eval/libxml2/RESULTS.md), [jq](eval/jq/RESULTS.md), [curl](eval/curl/RESULTS.md), [PCRE2](eval/pcre2/RESULTS.md) · [how the eval works](eval/README.md)
 
 ## Quick start
@@ -174,7 +182,9 @@ reason:    crashed on c9a5156, no crash on 71c2ab5
 ```
 
 The fix commit is built while the report runs, so the check takes about one
-build, not two (jq: 60 s before, 31 s now).
+build, not two. On a machine with fewer than 4 CPUs nothing is built ahead,
+and there `rebuild` helps: the fix builds from the report commit's tree
+(jq: 38 s without `rebuild`, 20 s with it).
 
 `FIXED` means it crashed on the report commit and not on the fix.
 `NOT_FIXED` means it still crashes there. `CANNOT_TELL` means one side gave
@@ -211,8 +221,9 @@ way is skipped. `FOUND` names the exact commit. `RANGE` means skipped
 commits hide it, and gives the last good and first bad commit around them.
 `CANNOT_TELL` means the bisect could not start, for example the crash is
 already on GOOD. While one commit runs, the two it may try next are built,
-so most steps find their build ready (jq, 10 steps: 345 s before, 240 s
-now). The exit code is `0` only for `FOUND`. The service does the
+so most steps find their build ready, and with `rebuild` most of those
+builds start from a nearby tree (jq, 10 steps: 145 s without `rebuild`,
+109 s with it, same steps and same answer). The exit code is `0` only for `FOUND`. The service does the
 same with a `good_commit` field.
 
 ## Run it as a service
