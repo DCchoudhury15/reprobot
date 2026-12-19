@@ -226,6 +226,18 @@ func (s *Store) Claim(ctx context.Context, workerID string, lease time.Duration)
 	}
 }
 
+// claimSQL picks the oldest job that can run. The first condition matches
+// the partial index jobs_active_id_idx, so the scan never reads finished
+// jobs.
+const claimSQL = `
+		SELECT id, state, attempts, max_attempts FROM jobs
+		WHERE state IN ('queued', 'running')
+		  AND ((state = 'queued' AND run_after <= now())
+		    OR (state = 'running' AND lease_expires_at < now()))
+		ORDER BY id
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED`
+
 // claimOnce looks at one candidate job. again is true when it marked a job
 // failed and the caller should look for another one.
 func (s *Store) claimOnce(ctx context.Context, workerID string, lease time.Duration) (job *Job, again bool, err error) {
@@ -240,13 +252,7 @@ func (s *Store) claimOnce(ctx context.Context, workerID string, lease time.Durat
 		state                 string
 		attempts, maxAttempts int
 	)
-	err = tx.QueryRow(ctx, `
-		SELECT id, state, attempts, max_attempts FROM jobs
-		WHERE (state = 'queued' AND run_after <= now())
-		   OR (state = 'running' AND lease_expires_at < now())
-		ORDER BY id
-		LIMIT 1
-		FOR UPDATE SKIP LOCKED`).Scan(&id, &state, &attempts, &maxAttempts)
+	err = tx.QueryRow(ctx, claimSQL).Scan(&id, &state, &attempts, &maxAttempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
