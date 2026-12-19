@@ -28,6 +28,10 @@ const (
 	DefaultPollInterval = time.Second
 )
 
+// listenRetry is the pause before the worker listens for new jobs again
+// after its connection failed. Polling goes on in the meantime.
+const listenRetry = 5 * time.Second
+
 // storeTimeout bounds Complete and Fail calls, which still run after the
 // worker context is cancelled.
 const storeTimeout = 30 * time.Second
@@ -36,6 +40,10 @@ const storeTimeout = 30 * time.Second
 // keeps the lease alive with a heartbeat every Lease/3, and stores the
 // result (Complete) or the error (Fail). If the lease is lost, the run's
 // context is cancelled and nothing is written.
+//
+// A loop that finds no job waits for the poll interval, or until the store
+// announces a new job (Store.ListenJobs): a new report starts at once
+// instead of on the next poll.
 type Worker struct {
 	Store        *store.Store
 	Run          RunFunc
@@ -55,6 +63,36 @@ type Worker struct {
 	// Warm, when set, builds the fix commit of a fix check while the
 	// report runs on its own commit (runner.Warm).
 	Warm runner.WarmFunc
+
+	wake wakeup
+}
+
+// wakeup lets idle loops wait until a new job is announced. A loop takes
+// the channel before it looks for a job, so an announcement that comes
+// while it looks is not missed.
+type wakeup struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+// wait returns a channel that is closed at the next wake.
+func (u *wakeup) wait() <-chan struct{} {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ch == nil {
+		u.ch = make(chan struct{})
+	}
+	return u.ch
+}
+
+// wake wakes every waiting loop.
+func (u *wakeup) wake() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ch != nil {
+		close(u.ch)
+		u.ch = nil
+	}
 }
 
 // Serve runs the loops until ctx is cancelled and all of them have
@@ -74,6 +112,7 @@ func (w *Worker) Serve(ctx context.Context) error {
 		id = fmt.Sprintf("%s-%d", host, os.Getpid())
 	}
 	var wg sync.WaitGroup
+	wg.Go(func() { w.listen(ctx) })
 	for i := range n {
 		// Each loop has its own owner name, so leases of two loops in one
 		// process never look the same.
@@ -82,6 +121,20 @@ func (w *Worker) Serve(ctx context.Context) error {
 	}
 	wg.Wait()
 	return nil
+}
+
+// listen wakes the idle loops whenever the store announces a new job,
+// until ctx ends. When the connection fails it says so and listens again
+// after listenRetry; the loops keep polling meanwhile.
+func (w *Worker) listen(ctx context.Context) {
+	for {
+		err := w.Store.ListenJobs(ctx, w.wake.wake)
+		if ctx.Err() != nil {
+			return
+		}
+		slog.Warn("listen for new jobs; polling only until it works again", "err", err, "retry", listenRetry)
+		sleep(ctx, listenRetry)
+	}
 }
 
 func (w *Worker) lease() time.Duration {
@@ -100,6 +153,7 @@ func (w *Worker) pollInterval() time.Duration {
 
 func (w *Worker) loop(ctx context.Context, owner string) {
 	for ctx.Err() == nil {
+		woken := w.wake.wait()
 		job, err := w.Store.Claim(ctx, owner, w.lease())
 		if err != nil {
 			if ctx.Err() == nil {
@@ -109,10 +163,21 @@ func (w *Worker) loop(ctx context.Context, owner string) {
 			continue
 		}
 		if job == nil {
-			sleep(ctx, w.pollInterval())
+			idle(ctx, w.pollInterval(), woken)
 			continue
 		}
 		w.process(ctx, owner, job)
+	}
+}
+
+// idle waits for d, a wake, or the end of ctx.
+func idle(ctx context.Context, d time.Duration, woken <-chan struct{}) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-woken:
+	case <-t.C:
 	}
 }
 

@@ -188,10 +188,46 @@ func (s *Store) CreateReport(ctx context.Context, in ReportInput) (reportID uuid
 	).Scan(&jobID); err != nil {
 		return uuid.Nil, 0, false, err
 	}
+	// Delivered at commit, so a woken worker finds the job.
+	if _, err := tx.Exec(ctx, "SELECT pg_notify($1, '')", jobsChannel); err != nil {
+		return uuid.Nil, 0, false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, 0, false, err
 	}
 	return reportID, jobID, true, nil
+}
+
+// jobsChannel is the Postgres notification channel that hears of every
+// new job.
+const jobsChannel = "reprobot_jobs"
+
+// ListenJobs calls wake each time a new job is queued, until ctx ends or
+// the connection fails; it returns the reason. It uses a connection of its
+// own, outside the pool, and calls wake once as soon as it listens, for
+// jobs that came in before. Jobs that become runnable later (a retry after
+// its backoff, an expired lease) are not announced: workers still poll for
+// those.
+func (s *Store) ListenJobs(ctx context.Context, wake func()) error {
+	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		conn.Close(cctx)
+	}()
+	if _, err := conn.Exec(ctx, "LISTEN "+jobsChannel); err != nil {
+		return err
+	}
+	wake()
+	for {
+		if _, err := conn.WaitForNotification(ctx); err != nil {
+			return err
+		}
+		wake()
+	}
 }
 
 // Job is a claimed job.

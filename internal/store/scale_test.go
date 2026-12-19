@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -90,5 +91,47 @@ func TestDuplicatesReadOnlyWhatTheyReturn(t *testing.T) {
 	dups, related, err := st.Duplicates(context.Background(), "p", "sig", "line-1", uuid.Nil, nil)
 	if err != nil || len(dups) != 100 || len(related) != 100 {
 		t.Fatalf("Duplicates = %d dups, %d related, %v; want 100 and 100", len(dups), len(related), err)
+	}
+}
+
+// A new job is announced once it is committed. A repeat of an idempotency
+// key queues nothing, so it announces nothing.
+func TestListenJobsHearsNewJobs(t *testing.T) {
+	st := storetest.New(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	woken := make(chan struct{}, 10)
+	done := make(chan error, 1)
+	go func() { done <- st.ListenJobs(ctx, func() { woken <- struct{}{} }) }()
+	expect := func(what string, want bool) {
+		t.Helper()
+		select {
+		case <-woken:
+			if !want {
+				t.Errorf("%s: woken, want no wake", what)
+			}
+		case <-time.After(500 * time.Millisecond):
+			if want {
+				t.Errorf("%s: no wake within 500 ms", what)
+			}
+		}
+	}
+	expect("listening", true) // once at the start, for jobs queued before
+	in := store.ReportInput{Project: "p", Dir: "/d", Owner: "alice", IdempotencyKey: "k"}
+	if _, _, created, err := st.CreateReport(context.Background(), in); err != nil || !created {
+		t.Fatalf("CreateReport = %v, %v", created, err)
+	}
+	expect("new job", true)
+	if _, _, created, err := st.CreateReport(context.Background(), in); err != nil || created {
+		t.Fatalf("repeat CreateReport = %v, %v", created, err)
+	}
+	expect("repeat of the same key", false)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("ListenJobs after cancel = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ListenJobs did not return after cancel")
 	}
 }

@@ -537,3 +537,35 @@ func TestWorkerBisect(t *testing.T) {
 		t.Errorf("signed bisect: report %q, report.report %v, first bad %q", got.ReportID, got.Report, got.FirstBad)
 	}
 }
+
+// A new report starts at once, not on the next poll: the store announces
+// it and the idle loops wake. The poll interval here is a minute, so a
+// worker that only polls would not start the second report in time.
+func TestWorkerStartsNewJobsAtOnce(t *testing.T) {
+	st := storetest.New(t)
+	started := make(chan time.Time, 10)
+	w := &worker.Worker{
+		Store: st,
+		Run: func(ctx context.Context, o runner.Options) (*result.Result, error) {
+			started <- time.Now()
+			return &result.Result{State: result.NotReproduced}, nil
+		},
+		ProjectsDir:  "/projects",
+		CacheDir:     "/cache",
+		Concurrency:  2,
+		Lease:        10 * time.Second,
+		PollInterval: time.Minute,
+	}
+	start(t, w)
+	time.Sleep(300 * time.Millisecond) // both loops found nothing and wait
+	for i := range 3 {
+		sent := time.Now()
+		newReport(t, st, "p", fmt.Sprintf("/data/reports/r%d", i))
+		select {
+		case at := <-started:
+			t.Logf("report %d started %v after it was queued", i, at.Sub(sent).Round(time.Millisecond))
+		case <-time.After(5 * time.Second):
+			t.Fatalf("report %d did not start within 5 s with a 1 minute poll interval", i)
+		}
+	}
+}
