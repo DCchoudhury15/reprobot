@@ -71,7 +71,6 @@ reprobot worker \
   --data /var/lib/reprobot \
   --projects /etc/reprobot/projects \
   --cache /var/cache/reprobot \
-  --concurrency 2 \
   --lease 5m \
   --sign-key /etc/reprobot/signing.key
 ```
@@ -84,9 +83,24 @@ reprobot worker \
   stay until you prune them: `reprobot cache prune --cache DIR` removes the
   ones no check has used for 30 days (`--unused-for`, `--dry-run`), for
   example from a daily cron job.
-- `--concurrency` jobs run at the same time, and each runs its proof of
-  concept several times at once (`--parallel`, see the design doc). On a
-  small machine set `--parallel 1`.
+- All builds and runs of a worker share one budget of CPUs and memory:
+  the Docker host's CPUs and its memory less a tenth, at least 1 GB. Each
+  container waits until its limits fit, so a busy worker never asks the
+  machine for more than it has (see the design doc). `--cpus` and
+  `--memory-mb` set the budget by hand, for example to leave room for
+  other services on the machine.
+- `--concurrency` jobs run at the same time. The default, 0, takes as many
+  jobs as there are default-size containers (2 CPUs, 2048 MB) in the
+  budget, at least 2: 6 on a 12-CPU laptop, 32 on a 64-CPU machine with
+  plenty of memory. Each job runs its proof of concept several times at
+  once (`--parallel`), as many as the budget allows.
+- A new report starts within milliseconds: the server announces each new
+  job with a Postgres notification, and each worker keeps one connection
+  listening for it. Retries after a failure and jobs whose worker died are
+  found by polling (`--poll`, 1 second). A connection pooler in
+  transaction mode (PgBouncer) does not pass notifications on; point the
+  workers straight at Postgres, or they fall back to polling and say so in
+  the log.
 - Both commands apply the database migrations at start. An advisory lock
   makes it safe to start several processes at once.
 - Workers read reports from the paths the server stored, so `serve` and all

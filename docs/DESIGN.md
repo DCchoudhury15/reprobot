@@ -69,7 +69,9 @@ limits:
 
 1. **Intake.** Validate `repro.yaml`, store it, queue a job. The job key is
    the report id plus a hash of the reproducer, so a retried submit does not
-   create a second job.
+   create a second job. Workers hear of the new job at once (a Postgres
+   notification) and claim it through an index that holds only the jobs
+   still to run, so finished jobs never slow a claim down.
 2. **Claim check.** Cheap, no build. Look for function names, file paths and
    `file:line` references in the claim and check that they exist at that
    commit with `git grep`. A report that cites code that does not exist is
@@ -77,6 +79,10 @@ limits:
 3. **Build.** Cache key = sha256 of project id, commit, profile name, profile
    content and image digest. On a hit, reuse the outputs. On a miss, build in
    a sandbox with no network. The source is fetched before the build starts.
+   Checks of one project at the same time share git fetches: a check that
+   waited for the mirror lock skips its own fetch when another one began
+   after it asked, and a full commit id the mirror already has is read
+   without the lock at all.
    A build that fails is remembered for 10 minutes in the process, so a fix
    check or a bisect that asks for it again does not build it twice. A build
    that hit its time or memory limit is not remembered: it may pass when the
@@ -102,19 +108,29 @@ limits:
    tmpfs for scratch, CPU, memory, pid and time limits, all capabilities
    dropped, no new privileges. Run `repeat` times. Several runs go at the
    same time, since each has its own container and report channel: by
-   default enough to use half the CPUs at the project's CPU limit, no more
-   than fit in free memory at its memory limit, and one at a time on a
-   machine with 2 or 3 CPUs (`--parallel N` sets it). Half, so busy runs
-   are not pushed into their time limit. For a report with loopback
-   servers, each run gets its own helper container that runs them, and the
-   program shares only that helper's network namespace, so runs never see
-   each other's connections and still go at the same time. The next run's
-   helper starts while the current run goes, so its start costs nothing
-   when runs go one at a time. A helper is locked down like a run (no
-   network beyond loopback, no capabilities, read-only root, user nobody,
-   256 MB, 64 pids, 1 CPU), and its 256 MB counts when the number of runs
-   at the same time is picked. reprobot starts every container through
-   the Docker Engine API (the docker command only as a fallback).
+   default as many as fit in the budget below (`--parallel N` sets it).
+   For a report with loopback servers, each run gets its own helper
+   container that runs them, and the program shares only that helper's
+   network namespace, so runs never see each other's connections and
+   still go at the same time. The next run's helper starts while the
+   current run goes, so its start costs nothing when runs go one at a
+   time. A helper is locked down like a run (no network beyond loopback,
+   no capabilities, read-only root, user nobody, 256 MB, 64 pids, 1 CPU),
+   and its 256 MB counts in the run's share of the budget. reprobot starts
+   every container through the Docker Engine API (the docker command only
+   as a fallback).
+
+   **The budget.** One reprobot process has one budget: the CPUs of the
+   Docker host and its memory less a tenth (at least 1 GB stays free).
+   Every run and every build waits until its CPU and memory limits fit,
+   and gives them back when its container is gone. Requests are served in
+   the order they came, so a big build is never passed over by small runs,
+   and nothing is held while waiting, so nothing can deadlock. Limits
+   count in full, not what a container happens to use: a proof of concept
+   is untrusted and may fill its memory limit on purpose, and many of them
+   at once must not push the host out of memory. A worker with
+   `--concurrency 0` takes as many jobs as there are default-size
+   containers (2 CPUs, 2048 MB) in the budget, at least 2.
 5. **Analyze.** Parse the sanitizer report (ASan, UBSan, MSan) from the report
    channel described below, never from stdout or stderr. Build a crash
    signature from the crash kind and the top 3 frames that belong to the
@@ -127,7 +143,9 @@ limits:
    same function, so they are listed as related (same stack, different
    line), not as duplicates. A report without a site (the line could not be
    read) matches either way. The line text, not the line number, is used so
-   the same bug at another commit keeps its site.
+   the same bug at another commit keeps its site. The lookup reads one
+   index in report order and stops at the 100 reports a list shows, so a
+   report page costs the same with a million reports as with ten.
 
 ## Result states
 

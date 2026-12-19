@@ -45,6 +45,9 @@ tells you whether it really crashed.
 - **Each run** gets no network, a read-only filesystem, no Linux capabilities,
   and CPU, memory and time limits. `repeat` is 5 by default, and several runs
   go at the same time (`--parallel N` to choose).
+- **One budget for the machine.** Every build and run waits for its CPU and
+  memory limits to fit in the CPUs and memory of the Docker host, so many
+  checks at once fill a big machine and never overload a small one.
 - **On a terminal** `reprobot run` says when a build takes more than a
   second, when it starts the fix run, and each bisect step. In a pipe or a
   log it prints only the result.
