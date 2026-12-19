@@ -394,8 +394,10 @@ func (s *Store) CompleteJob(ctx context.Context, jobID int64, workerID string, o
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO results (report_id, state, signature, site, result, envelope, fix_state, fix, fix_envelope,
-			bisect_state, bisect, bisect_envelope)
-		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, nullif($7, ''), $8, $9, nullif($10, ''), $11, $12)`,
+			bisect_state, bisect, bisect_envelope, project, owner, report_created_at)
+		SELECT $1, $2, nullif($3, ''), nullif($4, ''), $5, $6, nullif($7, ''), $8, $9, nullif($10, ''), $11, $12,
+			r.project, r.owner, r.created_at
+		FROM reports r WHERE r.id = $1`,
 		reportID, string(res.State), cleanText(signature), cleanText(site), json.RawMessage(jsonbSafe(data)), envelopeArg(out.Envelope),
 		fixState, fixData, envelopeArg(out.FixEnvelope),
 		bisectState, bisectData, envelopeArg(out.BisectEnvelope),
@@ -559,20 +561,11 @@ func (s *Store) Duplicates(ctx context.Context, project, signature, site string,
 	if signature == "" {
 		return nil, nil, nil
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, other FROM (
-			SELECT res.report_id AS id, r.created_at,
-				(nullif($4, '') IS NOT NULL AND res.site IS NOT NULL AND res.site <> $4) AS other,
-				row_number() OVER (
-					PARTITION BY (nullif($4, '') IS NOT NULL AND res.site IS NOT NULL AND res.site <> $4)
-					ORDER BY r.created_at, r.id) AS n
-			FROM results res
-			JOIN reports r ON r.id = res.report_id
-			WHERE r.project = $1 AND res.signature = $2 AND res.report_id <> $3
-				AND ($6::text IS NULL OR r.owner = $6)
-		) m
-		WHERE n <= $5
-		ORDER BY n`, project, signature, excludeReportID, site, maxDuplicates, onlyOwner)
+	sql, args := duplicatesSQL, []any{project, signature, excludeReportID, site, maxDuplicates}
+	if onlyOwner != nil {
+		sql, args = duplicatesByOwnerSQL, append(args, *onlyOwner)
+	}
+	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -590,6 +583,34 @@ func (s *Store) Duplicates(ctx context.Context, project, signature, site string,
 		}
 	}
 	return dups, related, rows.Err()
+}
+
+// duplicatesSQL gives the oldest reports of each list: other is false for
+// duplicates and true for related reports. Both halves walk
+// results_duplicates_idx in report order and stop at the limit, so the
+// cost does not grow with the number of reports. duplicatesByOwnerSQL is
+// the same for the reports of one owner ($6), on
+// results_owner_duplicates_idx. They are two queries, not one with an
+// optional owner, so that each keeps a plan that uses its index.
+var (
+	duplicatesSQL        = dupSQL("")
+	duplicatesByOwnerSQL = dupSQL("AND owner = $6")
+)
+
+func dupSQL(ownerCond string) string {
+	return `
+		SELECT id, other FROM (
+			(SELECT report_id AS id, false AS other, report_created_at AS at FROM results
+			 WHERE project = $1 AND signature = $2 AND report_id <> $3 ` + ownerCond + `
+			   AND NOT (nullif($4, '') IS NOT NULL AND site IS NOT NULL AND site <> $4)
+			 ORDER BY report_created_at, report_id LIMIT $5)
+			UNION ALL
+			(SELECT report_id, true, report_created_at FROM results
+			 WHERE project = $1 AND signature = $2 AND report_id <> $3 ` + ownerCond + `
+			   AND nullif($4, '') IS NOT NULL AND site IS NOT NULL AND site <> $4
+			 ORDER BY report_created_at, report_id LIMIT $5)
+		) m
+		ORDER BY other, at, id`
 }
 
 // cleanText makes s storable in a text column: valid UTF-8 without NUL.

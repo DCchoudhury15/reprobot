@@ -118,8 +118,8 @@ func TestMigrateConcurrentAndRepeated(t *testing.T) {
 	if err := stores[0].Migrate(ctx); err != nil {
 		t.Fatalf("second Migrate: %v", err)
 	}
-	if n := count(t, stores[0], "SELECT count(*) FROM schema_migrations"); n != 9 {
-		t.Errorf("schema_migrations rows = %d, want 9", n)
+	if n := count(t, stores[0], "SELECT count(*) FROM schema_migrations"); n != 10 {
+		t.Errorf("schema_migrations rows = %d, want 10", n)
 	}
 }
 
@@ -539,6 +539,7 @@ func TestDuplicatesCap(t *testing.T) {
 	st := storetest.New(t)
 	ctx := context.Background()
 	siteOf := map[uuid.UUID]string{}
+	var same, other []uuid.UUID // in the order the reports were made
 	for i := range 205 {
 		id, _ := newReport(t, st, "p")
 		site := "same"
@@ -547,6 +548,11 @@ func TestDuplicatesCap(t *testing.T) {
 		}
 		finish(t, st, id, siteResult("sig", site))
 		siteOf[id] = site
+		if site == "same" {
+			same = append(same, id)
+		} else {
+			other = append(other, id)
+		}
 	}
 	dups, related, err := st.Duplicates(ctx, "p", "sig", "same", uuid.Nil, nil)
 	if err != nil {
@@ -566,6 +572,13 @@ func TestDuplicatesCap(t *testing.T) {
 		if siteOf[id] != "other" {
 			t.Errorf("related %v has site %q", id, siteOf[id])
 		}
+	}
+	// The lists keep the oldest reports, oldest first.
+	if fmt.Sprint(dups) != fmt.Sprint(same[:100]) {
+		t.Errorf("dups are not the 100 oldest reports on the same line, in order")
+	}
+	if fmt.Sprint(related) != fmt.Sprint(other[:100]) {
+		t.Errorf("related are not the 100 oldest reports on another line, in order")
 	}
 }
 
