@@ -4,13 +4,17 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/DCchoudhury15/reprobot/internal/testutil"
 )
@@ -306,6 +310,114 @@ func TestResolveConcurrent(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".clone-") {
 			t.Errorf("leftover temp clone %s", e.Name())
 		}
+	}
+}
+
+// countFetches counts the clones and fetches Resolve makes while the test
+// runs.
+func countFetches(t *testing.T) *atomic.Int32 {
+	var n atomic.Int32
+	orig := updateMirror
+	updateMirror = func(ctx context.Context, gitDir, mirrorDir, repo string) error {
+		n.Add(1)
+		return orig(ctx, gitDir, mirrorDir, repo)
+	}
+	t.Cleanup(func() { updateMirror = orig })
+	return &n
+}
+
+// mirrorLock takes the lock of repo's mirror, as a fetch in progress would.
+func mirrorLock(t *testing.T, cache, repo string) (unlock func()) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(repo))
+	unlock, err := lockFile(context.Background(), filepath.Join(cache, "git", hex.EncodeToString(sum[:])[:16]+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return unlock
+}
+
+// A full commit id the mirror has needs no lock, so it does not wait
+// behind another check's fetch of the same repo.
+func TestResolveFullSHADoesNotWaitForAFetch(t *testing.T) {
+	f := testutil.NewTinyparseRepo(t)
+	cache := t.TempDir()
+	if _, _, err := Resolve(context.Background(), cache, f.RepoDir, "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	unlock := mirrorLock(t, cache, f.RepoDir)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, sha, err := Resolve(ctx, cache, f.RepoDir, f.Vuln); err != nil || sha != f.Vuln {
+		t.Fatalf("Resolve(full id) while the mirror is locked = %q, %v; want it at once", sha, err)
+	}
+	// A tag still waits for the lock.
+	short, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel2()
+	if _, _, err := Resolve(short, cache, f.RepoDir, "HEAD"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Resolve(tag) while the mirror is locked = %v, want to wait", err)
+	}
+}
+
+// Checks that wait for the lock at the same time share the fetch that
+// starts after they asked, instead of fetching one after another.
+func TestResolveSharesFetches(t *testing.T) {
+	f := testutil.NewTinyparseRepo(t)
+	cache := t.TempDir()
+	if _, _, err := Resolve(context.Background(), cache, f.RepoDir, "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	fetches := countFetches(t)
+	unlock := mirrorLock(t, cache, f.RepoDir) // a fetch that began before they asked
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Go(func() { _, _, errs[i] = Resolve(context.Background(), cache, f.RepoDir, "main") })
+	}
+	time.Sleep(100 * time.Millisecond) // all of them wait for the lock now
+	unlock()
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("call %d: %v", i, err)
+		}
+	}
+	if got := fetches.Load(); got != 1 {
+		t.Errorf("%d fetches for %d checks waiting at the same time, want 1", got, n)
+	}
+	// A check that asks after that fetch began fetches again: it may want
+	// a tag pushed since.
+	if _, _, err := Resolve(context.Background(), cache, f.RepoDir, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Errorf("%d fetches after a later check, want 2", got)
+	}
+}
+
+// A stamp left from a mirror that is gone does not stop the clone.
+func TestResolveClonesAMissingMirror(t *testing.T) {
+	f := testutil.NewTinyparseRepo(t)
+	cache := t.TempDir()
+	m, _, err := Resolve(context.Background(), cache, f.RepoDir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(m); err != nil {
+		t.Fatal(err)
+	}
+	stamps, _ := filepath.Glob(filepath.Join(cache, "git", "*.fetched"))
+	if len(stamps) != 1 {
+		t.Fatalf("stamps %v, want 1", stamps)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(stamps[0], future, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, sha, err := Resolve(context.Background(), cache, f.RepoDir, "main"); err != nil || sha != f.Revert {
+		t.Fatalf("Resolve after the mirror was removed = %q, %v", sha, err)
 	}
 }
 

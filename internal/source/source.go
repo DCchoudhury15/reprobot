@@ -29,12 +29,18 @@ var ErrUnknownRef = errors.New("unknown ref")
 //
 // The mirror lives at cacheDir/git/<first 16 hex of sha256(repo)>.git. A
 // per-mirror file lock keeps concurrent callers from colliding.
+//
+// Many checks of one project at the same time share fetches: a caller
+// whose wait for the lock outlasted the start of another caller's fetch
+// uses that fetch instead of its own. That fetch began after the caller
+// asked, so the answer is as fresh as if it had fetched itself.
 func Resolve(ctx context.Context, cacheDir, repo, ref string) (mirrorDir, sha string, err error) {
 	// Check the ref before any git command runs, so it can never be read
 	// as an option.
 	if err := checkRef(ref); err != nil {
 		return "", "", err
 	}
+	asked := time.Now()
 	if repo == "" || strings.HasPrefix(repo, "-") {
 		return "", "", fmt.Errorf("source: bad repo %q", repo)
 	}
@@ -46,26 +52,30 @@ func Resolve(ctx context.Context, cacheDir, repo, ref string) (mirrorDir, sha st
 	key := hex.EncodeToString(sum[:])[:16]
 	mirrorDir = filepath.Join(gitDir, key+".git")
 
+	// A full commit id never changes meaning. When the mirror already has
+	// the commit there is nothing to fetch, so the check also works
+	// offline. Tags and short ids can move or become ambiguous, so they
+	// always fetch first. Reading needs no lock: git never changes an
+	// object once written and updates refs in one step, so this does not
+	// wait behind another caller's fetch.
+	if isFullSHA(ref) {
+		if sha, ok := haveCommit(ctx, mirrorDir, ref); ok {
+			return mirrorDir, sha, nil
+		}
+	}
+
 	unlock, err := lockFile(ctx, filepath.Join(gitDir, key+".lock"))
 	if err != nil {
 		return "", "", err
 	}
 	defer unlock()
-
-	// A full commit id never changes meaning. When the mirror already has
-	// the commit there is nothing to fetch, so the check also works
-	// offline. Tags and short ids can move or become ambiguous, so they
-	// always fetch first.
-	if isFullSHA(ref) {
-		if _, err := os.Stat(mirrorDir); err == nil {
-			out, err := git(ctx, "-C", mirrorDir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
-			if err == nil {
-				return mirrorDir, strings.TrimSpace(string(out)), nil
-			}
+	stamp := filepath.Join(gitDir, key+".fetched")
+	if !fetchedSince(stamp, asked) || !isDir(mirrorDir) {
+		began := time.Now()
+		if err := updateMirror(ctx, gitDir, mirrorDir, repo); err != nil {
+			return "", "", err
 		}
-	}
-	if err := update(ctx, gitDir, mirrorDir, repo); err != nil {
-		return "", "", err
+		markFetched(stamp, began)
 	}
 	out, err := git(ctx, "-C", mirrorDir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
 	if err != nil {
@@ -75,6 +85,36 @@ func Resolve(ctx context.Context, cacheDir, repo, ref string) (mirrorDir, sha st
 		return "", "", fmt.Errorf("%w: %q in %s", ErrUnknownRef, ref, repo)
 	}
 	return mirrorDir, strings.TrimSpace(string(out)), nil
+}
+
+// updateMirror is update; tests count fetches through it.
+var updateMirror = update
+
+// haveCommit returns the full id of commit ref when the mirror has it.
+func haveCommit(ctx context.Context, mirrorDir, ref string) (string, bool) {
+	if _, err := os.Stat(mirrorDir); err != nil {
+		return "", false
+	}
+	out, err := git(ctx, "-C", mirrorDir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
+}
+
+// fetchedSince says whether a fetch of the mirror that began after t has
+// finished. The stamp file's mtime is when the last good fetch began.
+func fetchedSince(stamp string, t time.Time) bool {
+	st, err := os.Stat(stamp)
+	return err == nil && st.ModTime().After(t)
+}
+
+// markFetched records that a good fetch began at t. Best effort: without
+// the stamp the next caller fetches again.
+func markFetched(stamp string, t time.Time) {
+	if err := os.WriteFile(stamp, nil, 0o644); err == nil {
+		_ = os.Chtimes(stamp, t, t)
+	}
 }
 
 // update clones the mirror when it is missing and fetches it otherwise.
