@@ -61,6 +61,16 @@ func tinyparseProject(t *testing.T, repo string) *spec.Project {
 	}
 }
 
+// forgetFailures clears the failures that earlier tests of this process
+// left in memory. The fixture commits are the same in every test, so
+// without it a test that counts builds fails when run twice (-count 2).
+// Call it before t.Parallel, while no other test runs.
+func forgetFailures() {
+	failures.Lock()
+	clear(failures.m)
+	failures.Unlock()
+}
+
 // countingBuilder returns a Builder whose sandbox runs are counted.
 func countingBuilder(t *testing.T) (*Builder, *atomic.Int32) {
 	var n atomic.Int32
@@ -256,6 +266,7 @@ func TestBuildFailureIsNotCached(t *testing.T) {
 // and gives the same failure and log.
 func TestBuildFailureIsRemembered(t *testing.T) {
 	requireDocker(t)
+	forgetFailures()
 	t.Parallel()
 	b, runs := countingBuilder(t)
 	b.FailureTTL = 2 * time.Second
@@ -298,6 +309,7 @@ func TestBuildFailureIsRemembered(t *testing.T) {
 // A build that ran to its end but left an output out is remembered like a
 // failed one.
 func TestBuildMissingOutputIsRemembered(t *testing.T) {
+	forgetFailures()
 	var runs atomic.Int32
 	b := &Builder{CacheDir: t.TempDir(), FailureTTL: time.Minute}
 	b.run = func(context.Context, sandbox.Spec) (sandbox.Outcome, error) {
