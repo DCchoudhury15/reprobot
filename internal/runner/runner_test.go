@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DCchoudhury15/reprobot/internal/budget"
 	"github.com/DCchoudhury15/reprobot/internal/build"
 	"github.com/DCchoudhury15/reprobot/internal/result"
 	"github.com/DCchoudhury15/reprobot/internal/sandbox"
@@ -201,7 +202,8 @@ type fake struct {
 	resolveErr, claimCheckErr, buildErr, runtimeErr, runErr       error
 	watchErr                                                      error
 
-	parallel int // Options.Parallel; 0 means 1 here, so runs stay in order
+	parallel int            // Options.Parallel; 0 means 1 here, so runs stay in order
+	bud      *budget.Budget // the process budget; big enough for anything when nil
 	calls    []string
 	specs    []sandbox.Spec
 	pocFiles []map[string]string // poc dir contents seen by each run
@@ -369,6 +371,12 @@ func (f *fake) deps() deps {
 		startHelper: func(ctx context.Context, s sandbox.Spec) (string, func(), error) {
 			t.Error("a helper was started for a report without servers")
 			return "", nil, errors.New("no helper")
+		},
+		budget: func(context.Context) *budget.Budget {
+			if f.bud == nil {
+				f.bud = budget.New(64, 1<<20)
+			}
+			return f.bud
 		},
 	}
 }
@@ -1243,60 +1251,147 @@ func TestParallelRunErrorStopsTheRest(t *testing.T) {
 }
 
 func TestParallelRuns(t *testing.T) {
-	s := sandbox.Spec{CPUs: 1, MemoryMB: 1024}
-	// Runs with loopback servers each have their own helper, so they go
-	// at the same time like any other runs.
-	if got := parallelRuns(4, 5, helperMemoryMB, s); got != 4 {
-		t.Errorf("with loopback servers, asked for 4: got %d", got)
-	}
-	if got := parallelRuns(4, 5, 0, s); got != 4 {
-		t.Errorf("asked for 4: got %d", got)
-	}
-	if got := parallelRuns(8, 5, 0, s); got != 5 {
-		t.Errorf("asked for 8 of 5 runs: got %d", got)
-	}
-	if got := parallelRuns(0, 5, 0, s); got < 1 || got > 5 {
-		t.Errorf("auto: got %d", got)
-	}
-	// The helper's memory counts when the number is picked.
-	if memAvailableMB() > 0 {
-		if got := parallelRuns(0, 5, 1<<30, s); got != 1 {
-			t.Errorf("auto with a helper bigger than free memory: got %d, want 1", got)
-		}
-	}
-}
-
-func TestAutoParallel(t *testing.T) {
-	for _, c := range []struct {
-		n             int
-		cpus          float64
-		memMB         int
-		numCPU, avail int
-		want          int
-	}{
-		{5, 1, 1024, 12, 16000, 5},  // enough of everything
-		{5, 1, 1024, 4, 16000, 2},   // half of 4 CPUs
-		{5, 2, 1024, 12, 16000, 3},  // 12 / 2 / 2
-		{5, 1, 4096, 12, 9000, 2},   // memory for 2
-		{5, 1, 1024, 2, 16000, 1},   // a 2 CPU machine runs them in turn
-		{5, 1, 4096, 12, 1000, 1},   // never below 1
-		{3, 0.5, 1024, 12, 0, 3},    // no meminfo: CPUs only
-		{1, 1, 1024, 64, 64000, 1},  // never more than n
-		{5, 0, 0, 12, 16000, 5},     // zero limits do not divide by zero
-		{10, 1.5, 512, 16, 2000, 3}, // memory 3, CPUs 5
+	for _, c := range []struct{ want, n, fits, got int }{
+		{4, 5, 2, 4}, // asked for: the budget still makes the extra ones wait
+		{8, 5, 2, 5}, // never more than the runs
+		{0, 5, 3, 3}, // auto: as many as fit in the budget at once
+		{0, 5, 9, 5},
+		{0, 5, 0, 1}, // at least 1
+		{1, 5, 9, 1},
 	} {
-		if got := autoParallel(c.n, c.cpus, c.memMB, c.numCPU, c.avail); got != c.want {
-			t.Errorf("autoParallel(%d, %v, %d, %d, %d) = %d, want %d", c.n, c.cpus, c.memMB, c.numCPU, c.avail, got, c.want)
+		if got := parallelRuns(c.want, c.n, c.fits); got != c.got {
+			t.Errorf("parallelRuns(%d, %d, %d) = %d, want %d", c.want, c.n, c.fits, got, c.got)
 		}
 	}
 }
 
-func TestMemAvailable(t *testing.T) {
+// Runs take their CPUs and memory from the budget while they go. With room
+// for one run, asking for three at once still runs them one at a time, and
+// all of it is given back at the end.
+func TestRunsWaitForTheBudget(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Repeat = 4
+	f.bud = budget.New(3, 3000) // one run of 2 CPUs and 2048 MB at a time
+	d := f.deps()
+	var mu sync.Mutex
+	running, peak := 0, 0
+	d.sandboxRun = func(ctx context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		mu.Lock()
+		running++
+		peak = max(peak, running)
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			running--
+			mu.Unlock()
+		}()
+		if c, m := f.bud.Free(); c != 1 || m != 3000-DefaultMemoryMB {
+			t.Errorf("free while a run goes: %v CPUs, %d MB; want 1 and %d", c, m, 3000-DefaultMemoryMB)
+		}
+		time.Sleep(10 * time.Millisecond)
+		return crashingRun(s)
+	}
+	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 3}, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Runs) != 4 || res.Crashed != 4 {
+		t.Fatalf("%d runs, %d crashed; want 4 and 4", len(res.Runs), res.Crashed)
+	}
+	if peak != 1 {
+		t.Errorf("%d runs at the same time in a budget for one, want 1", peak)
+	}
+	if c, m := f.bud.Free(); c != 3 || m != 3000 {
+		t.Errorf("free after the check: %v CPUs, %d MB; want all of it back", c, m)
+	}
+}
+
+// With Parallel 0 a check runs as many runs at once as the budget holds.
+func TestAutoParallelFillsTheBudget(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Repeat = 5
+	f.bud = budget.New(6, 64000) // 3 runs of 2 CPUs
+	d := f.deps()
+	var mu sync.Mutex
+	running, peak := 0, 0
+	gate := make(chan struct{})
+	d.sandboxRun = func(ctx context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		mu.Lock()
+		running++
+		peak = max(peak, running)
+		if running == 3 {
+			close(gate)
+		}
+		mu.Unlock()
+		select {
+		case <-gate:
+		case <-time.After(5 * time.Second):
+			t.Error("3 runs never went at the same time")
+		}
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return crashingRun(s)
+	}
+	res, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 0}, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Runs) != 5 || peak != 3 {
+		t.Errorf("%d runs, at most %d at once; want 5 and 3", len(res.Runs), peak)
+	}
+}
+
+// A run that waits for the budget stops when the check is cancelled, and
+// starts nothing.
+func TestRunWaitingForTheBudgetStopsOnCancel(t *testing.T) {
+	f := newFake(t)
+	f.bud = budget.New(2, 4096)
+	hold, err := f.bud.Acquire(context.Background(), 2, 4096) // another check has it all
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	d := f.deps()
+	d.sandboxRun = func(ctx context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		t.Error("a run started while the budget was full")
+		return sandbox.Outcome{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	res, err := run(ctx, Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, d)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) || res != nil {
+		t.Fatalf("got %v, %v; want the deadline error", res, err)
+	}
+}
+
+func TestMemTotal(t *testing.T) {
 	if _, err := os.Stat("/proc/meminfo"); err != nil {
 		t.Skip("no /proc/meminfo")
 	}
-	if mb := memAvailableMB(); mb <= 0 {
-		t.Errorf("memAvailableMB = %d", mb)
+	if mb := memTotalMB(); mb <= 0 {
+		t.Errorf("memTotalMB = %d", mb)
+	}
+}
+
+func TestMachineBudget(t *testing.T) {
+	defer SetBudget(nil)
+	b := budget.New(3, 3000)
+	SetBudget(b)
+	if got := MachineBudget(context.Background()); got != b {
+		t.Errorf("MachineBudget did not return the budget set with SetBudget")
+	}
+	SetBudget(nil)
+	got := MachineBudget(context.Background())
+	if c, m := got.Size(); c < 1 || m < 512 {
+		t.Errorf("machine budget = %v CPUs, %d MB", c, m)
+	}
+	if MachineBudget(context.Background()) != got {
+		t.Errorf("the machine budget is not kept for the process")
+	}
+	// Builds share it with the runs.
+	if b := newBuilder(context.Background(), "/cache"); b.Budget != got || b.FailureTTL != BuildFailureTTL {
+		t.Errorf("builder budget %p, failure TTL %v; want the machine budget %p and %v", b.Budget, b.FailureTTL, got, BuildFailureTTL)
 	}
 }
 
@@ -1550,6 +1645,29 @@ func (h *helperLog) start(_ context.Context, s sandbox.Spec) (string, func(), er
 		}
 		delete(h.live, name)
 	}, nil
+}
+
+// A run with loopback servers takes its helper's memory from the budget
+// too, since the helper lives as long as the run.
+func TestRunServersCountTheHelperInTheBudget(t *testing.T) {
+	f := newFake(t)
+	f.repro.Run.Servers = []spec.Server{{Port: 8080, Steps: []spec.Step{{Read: "line"}, {Send: "input.bin"}}}}
+	f.bud = budget.New(8, 10000)
+	d := f.deps()
+	h := &helperLog{live: map[string]bool{}}
+	d.startHelper = h.start
+	d.sandboxRun = func(_ context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		if c, m := f.bud.Free(); c != 6 || m != 10000-DefaultMemoryMB-helperMemoryMB {
+			t.Errorf("free while a run with a helper goes: %v CPUs, %d MB; want 6 and %d", c, m, 10000-DefaultMemoryMB-helperMemoryMB)
+		}
+		return crashingRun(s)
+	}
+	if _, err := run(context.Background(), Options{ProjectPath: "/p/project.yaml", ReproPath: f.reproPath, CacheDir: f.cacheDir, Parallel: 1}, d); err != nil {
+		t.Fatal(err)
+	}
+	if c, m := f.bud.Free(); c != 8 || m != 10000 {
+		t.Errorf("free after the check: %v CPUs, %d MB", c, m)
+	}
 }
 
 // Each run gets its own helper, joins its network namespace while the

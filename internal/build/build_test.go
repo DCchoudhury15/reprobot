@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DCchoudhury15/reprobot/internal/budget"
 	"github.com/DCchoudhury15/reprobot/internal/sandbox"
 	"github.com/DCchoudhury15/reprobot/internal/source"
 	"github.com/DCchoudhury15/reprobot/internal/spec"
@@ -340,6 +341,60 @@ func TestBuildTimeoutIsNotRemembered(t *testing.T) {
 			t.Fatalf("attempt %d: %d builds ran", i, got)
 		}
 	}
+}
+
+// A build takes its CPUs and memory from the budget while its container
+// runs, waits while the budget is full, and gives up on its ctx without
+// building or remembering a failure.
+func TestBuildWaitsForTheBudget(t *testing.T) {
+	requireDocker(t)
+	bud := budget.New(2, 2048)
+	var runs atomic.Int32
+	b := &Builder{CacheDir: t.TempDir(), Budget: bud}
+	b.run = func(_ context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
+		runs.Add(1)
+		if c, m := bud.Free(); c != 1 || m != 1024 {
+			t.Errorf("free while the build runs: %v CPUs, %d MB; want 1 and 1024", c, m)
+		}
+		return sandbox.Outcome{}, os.WriteFile(filepath.Join(srcOf(s), "tinyparse"), []byte("bin"), 0o755)
+	}
+	f := testutil.NewTinyparseRepo(t)
+	p := tinyparseProject(t, f.RepoDir) // 1 CPU, 1024 MB
+	mirror, sha := resolve(t, b.CacheDir, f.RepoDir, f.Vuln)
+
+	hold, err := bud.Acquire(context.Background(), 2, 0) // every CPU is taken
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := b.Build(ctx, p, "asan", sha, mirror); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrBuildFailed) {
+		t.Fatalf("build with a full budget = %v, want the deadline error", err)
+	}
+	if runs.Load() != 0 {
+		t.Fatal("the build ran while the budget was full")
+	}
+	hold()
+	out, err := b.Build(context.Background(), p, "asan", sha, mirror)
+	if err != nil || out.CacheHit {
+		t.Fatalf("build after the budget freed up = %+v, %v; want a fresh build", out, err)
+	}
+	if runs.Load() != 1 {
+		t.Errorf("%d builds ran, want 1", runs.Load())
+	}
+	if c, m := bud.Free(); c != 2 || m != 2048 {
+		t.Errorf("free after the build: %v CPUs, %d MB; want all of it back", c, m)
+	}
+}
+
+// srcOf returns the source mount of a build spec.
+func srcOf(s sandbox.Spec) string {
+	for _, m := range s.Mounts {
+		if m.Target == SourceDir {
+			return m.Source
+		}
+	}
+	return ""
 }
 
 func TestBuildHasNoNetwork(t *testing.T) {

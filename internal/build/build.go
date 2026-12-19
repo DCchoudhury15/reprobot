@@ -36,6 +36,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/DCchoudhury15/reprobot/internal/budget"
 	"github.com/DCchoudhury15/reprobot/internal/sandbox"
 	"github.com/DCchoudhury15/reprobot/internal/source"
 	"github.com/DCchoudhury15/reprobot/internal/spec"
@@ -55,6 +56,12 @@ type Builder struct {
 	// or a missing output): a build that hit the time or memory limit may
 	// pass when the machine is less busy.
 	FailureTTL time.Duration
+
+	// Budget, when set, gives each build container its CPUs and memory: a
+	// build waits until its limits fit, so builds and runs of many checks
+	// at the same time never ask for more than the machine has. Nothing is
+	// held while a build waits for the lock of its key.
+	Budget *budget.Budget
 
 	// run starts the build sandbox; nil means sandbox.Run. Tests use it to
 	// count containers.
@@ -300,7 +307,15 @@ func (b *Builder) fromTree(ctx context.Context, cacheDir, tkey, mirrorDir, sha, 
 // On failure, remember says whether the build ran to its end, so that
 // FailureTTL may give the same failure again.
 func (b *Builder) compile(ctx context.Context, p *spec.Project, prof spec.Profile, cmd, srcDir, binDir string) (tail string, remember bool, err error) {
-	res, err := b.runner()(ctx, buildSpec(p, prof, cmd, srcDir))
+	s := buildSpec(p, prof, cmd, srcDir)
+	release := func() {}
+	if b.Budget != nil {
+		if release, err = b.Budget.Acquire(ctx, s.CPUs, s.MemoryMB); err != nil {
+			return "", false, fmt.Errorf("build: wait for CPUs and memory: %w", err)
+		}
+	}
+	res, err := b.runner()(ctx, s)
+	release()
 	if err != nil {
 		return "", false, fmt.Errorf("build sandbox: %w", err)
 	}

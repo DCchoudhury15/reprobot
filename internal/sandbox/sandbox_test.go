@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -295,6 +296,26 @@ func TestRuntime(t *testing.T) {
 	}
 	if rt != want {
 		t.Fatalf("Runtime = %q, want %q", rt, want)
+	}
+}
+
+func TestHost(t *testing.T) {
+	requireDocker(t)
+	cpus, memMB, err := Host(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := exec.Command("docker", "info", "--format", "{{.NCPU}} {{.MemTotal}}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantCPUs int
+	var wantBytes int64
+	if _, err := fmt.Sscan(string(b), &wantCPUs, &wantBytes); err != nil {
+		t.Fatalf("docker info output %q: %v", b, err)
+	}
+	if cpus != wantCPUs || memMB != int(wantBytes>>20) {
+		t.Errorf("Host = %d CPUs, %d MB; docker info says %d CPUs, %d MB", cpus, memMB, wantCPUs, wantBytes>>20)
 	}
 }
 

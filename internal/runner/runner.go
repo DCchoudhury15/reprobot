@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/DCchoudhury15/reprobot/internal/budget"
 	"github.com/DCchoudhury15/reprobot/internal/build"
 	"github.com/DCchoudhury15/reprobot/internal/claim"
 	"github.com/DCchoudhury15/reprobot/internal/claimcheck"
@@ -41,9 +42,9 @@ type Options struct {
 	// fix check uses it to run the same report on the fix commit.
 	Commit string
 	// Parallel is the most runs of the proof of concept at the same time.
-	// 0 picks a number from the CPUs and free memory of this machine, 1
-	// runs them one after another. Runs that use loopback servers always
-	// go one after another.
+	// 0 picks as many as the process budget holds at once (see
+	// MachineBudget), 1 runs them one after another. Either way every run
+	// waits for its CPUs and memory in the budget.
 	Parallel int
 	// Progress, when set, gets a line about each slow step: a build that
 	// takes longer than a second, a step of a bisect, the fix run. Lines
@@ -120,6 +121,7 @@ type deps struct {
 	watchBin       func(ctx context.Context, cacheDir string) (string, error)
 	replayBin      func(ctx context.Context, cacheDir string) (string, error)
 	sourceLine     func(ctx context.Context, mirrorDir, sha, rel string, n int) (string, error)
+	budget         func(ctx context.Context) *budget.Budget
 }
 
 func realDeps() deps {
@@ -132,7 +134,7 @@ func realDeps() deps {
 		resolve:        source.Resolve,
 		claimCheck:     claimcheck.Check,
 		build: func(ctx context.Context, cacheDir string, p *spec.Project, profile, sha, mirrorDir string) (build.Output, error) {
-			b := build.Builder{CacheDir: cacheDir, FailureTTL: BuildFailureTTL}
+			b := newBuilder(ctx, cacheDir)
 			return b.Build(ctx, p, profile, sha, mirrorDir)
 		},
 		runtime:     sandbox.Runtime,
@@ -144,7 +146,45 @@ func realDeps() deps {
 		watchBin:    ensureWatchBin,
 		replayBin:   ensureReplayBin,
 		sourceLine:  source.Line,
+		budget:      MachineBudget,
 	}
+}
+
+// newBuilder is the builder of every check: failures remembered for
+// BuildFailureTTL, and build containers in the process budget.
+func newBuilder(ctx context.Context, cacheDir string) *build.Builder {
+	return &build.Builder{CacheDir: cacheDir, FailureTTL: BuildFailureTTL, Budget: MachineBudget(ctx)}
+}
+
+// machine holds the budget of this process: every build and every run of
+// a proof of concept takes its CPUs and memory from it (package budget).
+var machine struct {
+	sync.Mutex
+	b *budget.Budget
+}
+
+// SetBudget makes every later build and run of this process share b. A
+// worker sets it from its --cpus and --memory-mb flags.
+func SetBudget(b *budget.Budget) {
+	machine.Lock()
+	machine.b = b
+	machine.Unlock()
+}
+
+// MachineBudget returns the budget of this process. Unless SetBudget gave
+// one, it is sized on first use from the machine Docker runs containers
+// on (budget.ForMachine), or from this machine when Docker cannot say.
+func MachineBudget(ctx context.Context) *budget.Budget {
+	machine.Lock()
+	defer machine.Unlock()
+	if machine.b == nil {
+		cpus, memMB, err := sandbox.Host(ctx)
+		if err != nil {
+			cpus, memMB = runtime.NumCPU(), memTotalMB()
+		}
+		machine.b = budget.ForMachine(cpus, memMB)
+	}
+	return machine.b
 }
 
 // Run checks one reproducer and returns the verdict. Bad input gives a
@@ -272,8 +312,9 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 	}
 
 	n := repeat(repro.Run.Repeat)
-	par := parallelRuns(o.Parallel, n, extraMB, s)
-	if res.Runs, err = runAll(ctx, d, cacheDir, s, helper, n, par); err != nil {
+	slot := runSlot{budget: d.budget(ctx), cpus: s.CPUs, memMB: s.MemoryMB + extraMB}
+	par := parallelRuns(o.Parallel, n, slot.budget.Fits(slot.cpus, slot.memMB))
+	if res.Runs, err = runAll(ctx, d, cacheDir, s, helper, slot, n, par); err != nil {
 		return nil, err
 	}
 
@@ -656,11 +697,19 @@ func checkCmd(cmd, outputs []string) error {
 	return fmt.Errorf("run.cmd[0] must be a program the project builds (%s), got %q", strings.Join(allowed, " or "), got)
 }
 
+// runSlot is what one run takes from the budget: its own limits, and the
+// memory of its helper when it has one.
+type runSlot struct {
+	budget *budget.Budget
+	cpus   float64
+	memMB  int
+}
+
 // runAll runs the proof of concept n times, at most par at a time, and
 // returns the outcomes in run order. Every run has its own container and
 // report channel, so runs do not see each other. The first error stops the
 // runs still going and is returned.
-func runAll(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec, n, par int) ([]result.RunOutcome, error) {
+func runAll(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper *sandbox.Spec, slot runSlot, n, par int) ([]result.RunOutcome, error) {
 	outs := make([]result.RunOutcome, n)
 	var helpers *helperPool
 	if helper != nil {
@@ -669,7 +718,7 @@ func runAll(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helper
 	}
 	if par <= 1 {
 		for i := range outs {
-			ro, err := runOnce(ctx, d, cacheDir, s, helpers)
+			ro, err := runOnce(ctx, d, cacheDir, s, slot, helpers)
 			if err != nil {
 				return nil, err
 			}
@@ -696,7 +745,7 @@ start:
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			ro, err := runOnce(rctx, d, cacheDir, s, helpers)
+			ro, err := runOnce(rctx, d, cacheDir, s, slot, helpers)
 			if err != nil {
 				mu.Lock()
 				if firstErr == nil {
@@ -719,39 +768,24 @@ start:
 	return outs, nil
 }
 
-// parallelRuns is how many of the n runs go at the same time.
-// extraMB is memory each run needs on top of its own limit: its helper.
-func parallelRuns(want, n, extraMB int, s sandbox.Spec) int {
+// parallelRuns is how many of the n runs go at the same time: want when
+// it is set, else as many as fit in the whole budget at once. Asking for
+// more than fit is fine: the runs past that wait for their turn.
+func parallelRuns(want, n, fits int) int {
 	if want > 0 {
 		return min(want, n)
 	}
-	return autoParallel(n, s.CPUs, s.MemoryMB+extraMB, runtime.NumCPU(), memAvailableMB())
+	return max(1, min(n, fits))
 }
 
-// autoParallel picks how many runs go at the same time: enough to use
-// half of the CPUs at the project's CPU limit, no more runs than fit in
-// free memory at the project's memory limit, and at least 1. Half, so a
-// slow machine does not push runs into the time limit.
-func autoParallel(n int, cpus float64, memMB, numCPU, availMB int) int {
-	if cpus <= 0 {
-		cpus = 1
-	}
-	p := int(float64(numCPU) / 2 / cpus)
-	if availMB > 0 && memMB > 0 {
-		p = min(p, availMB/memMB)
-	}
-	return max(1, min(p, n))
-}
-
-// memAvailableMB reads MemAvailable from /proc/meminfo, or 0 when it
-// cannot.
-func memAvailableMB() int {
+// memTotalMB reads MemTotal from /proc/meminfo, or 0 when it cannot.
+func memTotalMB() int {
 	b, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
 		return 0
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		if rest, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
+		if rest, ok := strings.CutPrefix(line, "MemTotal:"); ok {
 			f := strings.Fields(rest)
 			if len(f) == 2 && f[1] == "kB" {
 				if kb, err := strconv.Atoi(f[0]); err == nil {
@@ -783,9 +817,9 @@ var ErrSanitizerStart = errors.New("the sanitizer could not start the program in
 // sanitizer stops with a CHECK failure before the program runs. Such a
 // start says nothing about the program, so it is tried again in a new
 // container, at most MaxSanitizerStarts times.
-func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helpers *helperPool) (result.RunOutcome, error) {
+func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, slot runSlot, helpers *helperPool) (result.RunOutcome, error) {
 	for try := 1; ; try++ {
-		ro, restart, err := runAttempt(ctx, d, cacheDir, s, helpers)
+		ro, restart, err := runAttempt(ctx, d, cacheDir, s, slot, helpers)
 		if err != nil || !restart {
 			return ro, err
 		}
@@ -798,9 +832,16 @@ func runOnce(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helpe
 // runAttempt is one start of runOnce. restart is set when the sanitizer
 // could not start the program.
 //
-// When helpers is set, the attempt takes its own helper container from it
-// and runs the program in the helper's network namespace.
-func runAttempt(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, helpers *helperPool) (ro result.RunOutcome, restart bool, err error) {
+// It first waits for its slot in the budget, and holds it until the run's
+// container is gone. When helpers is set, the attempt then takes its own
+// helper container from it and runs the program in the helper's network
+// namespace.
+func runAttempt(ctx context.Context, d deps, cacheDir string, s sandbox.Spec, slot runSlot, helpers *helperPool) (ro result.RunOutcome, restart bool, err error) {
+	release, err := slot.budget.Acquire(ctx, slot.cpus, slot.memMB)
+	if err != nil {
+		return result.RunOutcome{}, false, fmt.Errorf("runner: wait for CPUs and memory: %w", err)
+	}
+	defer release()
 	if helpers != nil {
 		name, stop, err := helpers.get(ctx)
 		if err != nil {

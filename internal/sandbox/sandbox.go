@@ -152,6 +152,35 @@ func parseRuntimes(out []byte) (string, error) {
 	return "runc", nil
 }
 
+// Host returns the CPUs and the memory in MB of the machine Docker runs
+// containers on. That is the daemon's machine, which is not always this
+// one: reprobot may itself run in a container, or talk to a remote daemon.
+func Host(ctx context.Context) (cpus, memMB int, err error) {
+	var info hostInfo
+	if e := engineFor(); e != nil {
+		if _, err := e.do(ctx, http.MethodGet, "/info", nil, &info); err != nil {
+			return 0, 0, err
+		}
+	} else {
+		out, err := docker(ctx, "info", "--format", "{{json .}}")
+		if err != nil {
+			return 0, 0, err
+		}
+		if err := json.Unmarshal(bytes.TrimSpace(out), &info); err != nil {
+			return 0, 0, fmt.Errorf("parse docker info: %w", err)
+		}
+	}
+	if info.NCPU <= 0 || info.MemTotal <= 0 {
+		return 0, 0, fmt.Errorf("docker info gave %d CPUs and %d bytes of memory", info.NCPU, info.MemTotal)
+	}
+	return info.NCPU, int(info.MemTotal >> 20), nil
+}
+
+type hostInfo struct {
+	NCPU     int
+	MemTotal int64
+}
+
 // Run starts one fresh container, waits for it, and always removes it.
 //
 // It talks to the Docker Engine API on its unix socket when it can (see
