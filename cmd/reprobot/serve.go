@@ -18,10 +18,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/DCchoudhury15/reprobot/internal/budget"
 	"github.com/DCchoudhury15/reprobot/internal/github"
 	"github.com/DCchoudhury15/reprobot/internal/runner"
 	"github.com/DCchoudhury15/reprobot/internal/server"
 	"github.com/DCchoudhury15/reprobot/internal/sign"
+	"github.com/DCchoudhury15/reprobot/internal/spec"
 	"github.com/DCchoudhury15/reprobot/internal/store"
 	"github.com/DCchoudhury15/reprobot/internal/worker"
 )
@@ -181,8 +183,10 @@ func workerCmd(args []string) int {
 	dataDir := fs.String("data", "", "data directory shared with serve (required)")
 	projectsDir := fs.String("projects", "", "directory with one <project>.yaml per project (required)")
 	cacheDir := fs.String("cache", "", "git mirrors and build cache (default DATA/cache)")
-	concurrency := fs.Int("concurrency", 2, "jobs to run at the same time")
-	parallel := fs.Int("parallel", 0, "most runs of one proof of concept at the same time; 0 picks from the CPUs and free memory, 1 runs them one after another")
+	concurrency := fs.Int("concurrency", 0, "jobs to run at the same time; 0 picks from --cpus and --memory-mb: as many as there are default-size containers that fit, at least 2")
+	parallel := fs.Int("parallel", 0, "most runs of one proof of concept at the same time; 0 picks as many as fit in --cpus and --memory-mb, 1 runs them one after another")
+	cpus := fs.Float64("cpus", 0, "CPUs that all builds and runs of this worker may use at the same time; 0 means every CPU of the Docker host")
+	memMB := fs.Int("memory-mb", 0, "memory in MB that all builds and runs of this worker may use at the same time; 0 means the Docker host's memory less a tenth (at least 1 GB)")
 	lease := fs.Duration("lease", worker.DefaultLease, "job lease; renewed every lease/3 while a job runs")
 	poll := fs.Duration("poll", worker.DefaultPollInterval, "wait between checks when the queue is empty")
 	signKey := fs.String("sign-key", "", "sign every result with this key (see reprobot keygen)")
@@ -193,8 +197,8 @@ func workerCmd(args []string) int {
 	if code := parseFlags(fs, args, "db", "data", "projects"); code >= 0 {
 		return code
 	}
-	if *concurrency < 1 || *lease <= 0 || *poll <= 0 || *parallel < 0 {
-		fmt.Fprintln(os.Stderr, "reprobot worker: --concurrency, --lease and --poll must be positive, --parallel 0 or more")
+	if *concurrency < 0 || *lease <= 0 || *poll <= 0 || *parallel < 0 || *cpus < 0 || *memMB < 0 {
+		fmt.Fprintln(os.Stderr, "reprobot worker: --lease and --poll must be positive, --concurrency, --parallel, --cpus and --memory-mb 0 or more")
 		fs.Usage()
 		return 2
 	}
@@ -242,19 +246,23 @@ func workerCmd(args []string) int {
 	}
 	defer st.Close()
 
+	bud := workerBudget(ctx, *cpus, *memMB)
+	runner.SetBudget(bud)
+	jobs := workerJobs(*concurrency, bud)
 	w := &worker.Worker{
 		Store:        st,
 		Run:          runner.Run,
 		Warm:         runner.Warm,
 		ProjectsDir:  projects,
 		CacheDir:     cache,
-		Concurrency:  *concurrency,
+		Concurrency:  jobs,
 		Parallel:     *parallel,
 		Lease:        *lease,
 		PollInterval: *poll,
 		SignKey:      key,
 	}
-	slog.Info("worker started", "concurrency", *concurrency, "lease", *lease, "github", app != nil)
+	bc, bm := bud.Size()
+	slog.Info("worker started", "concurrency", jobs, "cpus", bc, "memory_mb", bm, "lease", *lease, "github", app != nil)
 	var notified sync.WaitGroup
 	if app != nil {
 		n := &worker.Notifier{Store: st, GitHub: app, PublicURL: *publicURL}
@@ -267,6 +275,31 @@ func workerCmd(args []string) int {
 	}
 	slog.Info("worker stopped")
 	return 0
+}
+
+// workerBudget is the budget all builds and runs of the worker share: the
+// Docker host's (runner.MachineBudget), with --cpus and --memory-mb in
+// place of its sizes when they are set.
+func workerBudget(ctx context.Context, cpus float64, memMB int) *budget.Budget {
+	c, m := runner.MachineBudget(ctx).Size()
+	if cpus > 0 {
+		c = cpus
+	}
+	if memMB > 0 {
+		m = memMB
+	}
+	return budget.New(c, m)
+}
+
+// workerJobs is the number of jobs the worker runs at the same time: the
+// --concurrency flag, or for 0 as many containers of the default size as
+// fit in the budget, and at least 2 so that one job's git fetch or claim
+// check does not leave the machine idle.
+func workerJobs(concurrency int, bud *budget.Budget) int {
+	if concurrency > 0 {
+		return concurrency
+	}
+	return max(2, bud.Fits(spec.DefaultCPUs, spec.DefaultMemoryMB))
 }
 
 // loadGitHubApp returns nil when neither flag is set.

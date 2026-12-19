@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DCchoudhury15/reprobot/internal/budget"
+	"github.com/DCchoudhury15/reprobot/internal/runner"
 	"github.com/DCchoudhury15/reprobot/internal/server"
 )
 
@@ -61,6 +64,47 @@ func TestTokenCmd(t *testing.T) {
 		stdout.Reset()
 		if code := tokenCmd(args, &stdout, &bytes.Buffer{}); code != 2 || stdout.Len() != 0 {
 			t.Errorf("tokenCmd(%q) = %d, stdout %q", args, code, stdout.String())
+		}
+	}
+}
+
+func TestWorkerJobs(t *testing.T) {
+	for _, c := range []struct {
+		flag  int
+		cpus  float64
+		memMB int
+		want  int
+	}{
+		{0, 12, 13600, 6},   // 6 default-size containers fit
+		{0, 64, 230000, 32}, // a big machine takes 32 jobs
+		{0, 64, 16000, 7},   // memory for 7
+		{0, 2, 4000, 2},     // never below 2
+		{3, 64, 230000, 3},  // the flag wins
+	} {
+		if got := workerJobs(c.flag, budget.New(c.cpus, c.memMB)); got != c.want {
+			t.Errorf("workerJobs(%d, %v CPUs, %d MB) = %d, want %d", c.flag, c.cpus, c.memMB, got, c.want)
+		}
+	}
+}
+
+func TestWorkerBudget(t *testing.T) {
+	defer runner.SetBudget(nil)
+	runner.SetBudget(budget.New(12, 13600))
+	ctx := context.Background()
+	for _, c := range []struct {
+		cpus  float64
+		memMB int
+		wantC float64
+		wantM int
+	}{
+		{0, 0, 12, 13600},   // the machine's
+		{4, 0, 4, 13600},    // --cpus only
+		{0, 8000, 12, 8000}, // --memory-mb only
+		{32, 65536, 32, 65536},
+	} {
+		gc, gm := workerBudget(ctx, c.cpus, c.memMB).Size()
+		if gc != c.wantC || gm != c.wantM {
+			t.Errorf("workerBudget(%v, %d) = %v CPUs, %d MB; want %v, %d", c.cpus, c.memMB, gc, gm, c.wantC, c.wantM)
 		}
 	}
 }

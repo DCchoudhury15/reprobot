@@ -34,8 +34,8 @@ const runUsage = `usage: reprobot run --project project.yaml [--cache DIR] [--pa
   --cache DIR     git mirrors and build cache
                   (default $XDG_CACHE_HOME/reprobot, else ~/.cache/reprobot)
   --parallel N    most runs of the proof of concept at the same time
-                  (default 0: picked from the CPUs and free memory;
-                  1 runs them one after another)
+                  (default 0: as many as fit in the CPUs and memory of
+                  the Docker host; 1 runs them one after another)
   --json          print the result as JSON
   --sign-key KEY  print the result as a signed envelope (see reprobot keygen);
                   with --fix or --bisect, the whole check is signed
