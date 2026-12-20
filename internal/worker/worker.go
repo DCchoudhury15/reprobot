@@ -36,16 +36,28 @@ const listenRetry = 5 * time.Second
 // worker context is cancelled.
 const storeTimeout = 30 * time.Second
 
-// Worker runs Concurrency loops. Each loop claims a job, runs it with Run,
-// keeps the lease alive with a heartbeat every Lease/3, and stores the
-// result (Complete) or the error (Fail). If the lease is lost, the run's
-// context is cancelled and nothing is written.
+// Queue is the part of the store a worker uses. *store.Store is one.
+type Queue interface {
+	Claim(ctx context.Context, workerID string, lease time.Duration) (*store.Job, error)
+	Heartbeat(ctx context.Context, jobID int64, workerID string, lease time.Duration) error
+	CompleteJob(ctx context.Context, jobID int64, workerID string, out store.Outcome) error
+	Fail(ctx context.Context, jobID int64, workerID string, errText string) error
+	ListenJobs(ctx context.Context, wake func()) error
+}
+
+// Worker runs up to Concurrency jobs at the same time. For each job it
+// runs Run, keeps the lease alive with a heartbeat every Lease/3, and
+// stores the result (CompleteJob) or the error (Fail). If the lease is
+// lost, the run's context is cancelled and nothing is written.
 //
-// A loop that finds no job waits for the poll interval, or until the store
-// announces a new job (Store.ListenJobs): a new report starts at once
-// instead of on the next poll.
+// One loop per worker claims the jobs, and only while a job slot is free.
+// When the queue is empty it waits for the poll interval, or until the
+// store announces a new job (Store.ListenJobs): a new report starts at once
+// instead of on the next poll. So an idle worker asks the database once
+// per poll interval however many slots it has, and a new job wakes one
+// claim per worker, not one per slot.
 type Worker struct {
-	Store        *store.Store
+	Store        Queue
 	Run          RunFunc
 	ProjectsDir  string // holds <project>.yaml files
 	CacheDir     string
@@ -67,9 +79,9 @@ type Worker struct {
 	wake wakeup
 }
 
-// wakeup lets idle loops wait until a new job is announced. A loop takes
-// the channel before it looks for a job, so an announcement that comes
-// while it looks is not missed.
+// wakeup lets the claiming loop wait until a new job is announced. It
+// takes the channel before it looks for a job, so an announcement that
+// comes while it looks is not missed.
 type wakeup struct {
 	mu sync.Mutex
 	ch chan struct{}
@@ -85,7 +97,7 @@ func (u *wakeup) wait() <-chan struct{} {
 	return u.ch
 }
 
-// wake wakes every waiting loop.
+// wake ends the current wait.
 func (u *wakeup) wake() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -95,8 +107,8 @@ func (u *wakeup) wake() {
 	}
 }
 
-// Serve runs the loops until ctx is cancelled and all of them have
-// stopped. A job that is running when ctx is cancelled is cancelled too and
+// Serve claims and runs jobs until ctx is cancelled and every running job
+// has stopped. A job that is running when ctx is cancelled is cancelled too and
 // recorded with Fail, so it is retried later.
 func (w *Worker) Serve(ctx context.Context) error {
 	if w.Store == nil || w.Run == nil {
@@ -111,21 +123,41 @@ func (w *Worker) Serve(ctx context.Context) error {
 		host, _ := os.Hostname()
 		id = fmt.Sprintf("%s-%d", host, os.Getpid())
 	}
+	// free holds the numbers of the free job slots. Each slot has its own
+	// lease owner name, so the leases of two jobs in one process never
+	// look the same.
+	free := make(chan int, n)
+	for i := range n {
+		free <- i
+	}
 	var wg sync.WaitGroup
 	wg.Go(func() { w.listen(ctx) })
-	for i := range n {
-		// Each loop has its own owner name, so leases of two loops in one
-		// process never look the same.
-		owner := fmt.Sprintf("%s/%d", id, i)
-		wg.Go(func() { w.loop(ctx, owner) })
+	for {
+		var slot int
+		select {
+		case <-ctx.Done():
+		case slot = <-free:
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		owner := fmt.Sprintf("%s/%d", id, slot)
+		job := w.next(ctx, owner)
+		if job == nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { free <- slot }()
+			w.process(ctx, owner, job)
+		})
 	}
 	wg.Wait()
 	return nil
 }
 
-// listen wakes the idle loops whenever the store announces a new job,
+// listen wakes the claiming loop whenever the store announces a new job,
 // until ctx ends. When the connection fails it says so and listens again
-// after listenRetry; the loops keep polling meanwhile.
+// after listenRetry; the loop keeps polling meanwhile.
 func (w *Worker) listen(ctx context.Context) {
 	for {
 		err := w.Store.ListenJobs(ctx, w.wake.wake)
@@ -151,7 +183,9 @@ func (w *Worker) pollInterval() time.Duration {
 	return DefaultPollInterval
 }
 
-func (w *Worker) loop(ctx context.Context, owner string) {
+// next claims a job for owner. It waits while the queue is empty and
+// returns nil only when ctx ends.
+func (w *Worker) next(ctx context.Context, owner string) *store.Job {
 	for ctx.Err() == nil {
 		woken := w.wake.wait()
 		job, err := w.Store.Claim(ctx, owner, w.lease())
@@ -162,12 +196,12 @@ func (w *Worker) loop(ctx context.Context, owner string) {
 			sleep(ctx, w.pollInterval())
 			continue
 		}
-		if job == nil {
-			idle(ctx, w.pollInterval(), woken)
-			continue
+		if job != nil {
+			return job
 		}
-		w.process(ctx, owner, job)
+		idle(ctx, w.pollInterval(), woken)
 	}
+	return nil
 }
 
 // idle waits for d, a wake, or the end of ctx.

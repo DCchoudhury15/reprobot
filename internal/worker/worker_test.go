@@ -181,7 +181,7 @@ func TestWorkerStopsOnCancel(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("job did not start")
 	}
-	// One loop is inside Run, three are polling an empty queue.
+	// One job is inside Run, and the claiming loop polls an empty queue.
 	stop()
 	if t.Failed() {
 		return
@@ -567,5 +567,113 @@ func TestWorkerStartsNewJobsAtOnce(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("report %d did not start within 5 s with a 1 minute poll interval", i)
 		}
+	}
+}
+
+// countingQueue counts the claims a worker makes.
+type countingQueue struct {
+	*store.Store
+	claims atomic.Int32
+}
+
+func (q *countingQueue) Claim(ctx context.Context, workerID string, lease time.Duration) (*store.Job, error) {
+	q.claims.Add(1)
+	return q.Store.Claim(ctx, workerID, lease)
+}
+
+func TestIdleWorkerClaimsOncePerPoll(t *testing.T) {
+	st := storetest.New(t)
+	q := &countingQueue{Store: st}
+	w := &worker.Worker{
+		Store: q,
+		Run: func(ctx context.Context, o runner.Options) (*result.Result, error) {
+			return &result.Result{State: result.NotReproduced}, nil
+		},
+		ProjectsDir:  "/projects",
+		Concurrency:  16,
+		Lease:        10 * time.Second,
+		PollInterval: 50 * time.Millisecond,
+	}
+	start(t, w)
+	time.Sleep(time.Second)
+	// One claim per poll is about 20 in a second. A claim per free slot
+	// would be about 320.
+	if n := q.claims.Load(); n < 5 || n > 40 {
+		t.Errorf("idle worker with 16 slots made %d claims in 1 s with a 50 ms poll, want about 20", n)
+	}
+}
+
+func TestNewJobWakesOneClaim(t *testing.T) {
+	st := storetest.New(t)
+	q := &countingQueue{Store: st}
+	w := &worker.Worker{
+		Store: q,
+		Run: func(ctx context.Context, o runner.Options) (*result.Result, error) {
+			return &result.Result{State: result.NotReproduced}, nil
+		},
+		ProjectsDir:  "/projects",
+		Concurrency:  16,
+		Lease:        10 * time.Second,
+		PollInterval: time.Minute,
+	}
+	start(t, w)
+	time.Sleep(300 * time.Millisecond) // the first claims found nothing
+	before := q.claims.Load()
+	id := newReport(t, st, "p", "/data/reports/r")
+	waitFor(t, 5*time.Second, "job done", func() bool { return getReport(t, st, id).JobState == store.JobDone })
+	time.Sleep(200 * time.Millisecond)
+	// The claim that takes the job, and one more that finds the queue
+	// empty. Waking every free slot would make 16 or more.
+	if n := q.claims.Load() - before; n < 2 || n > 3 {
+		t.Errorf("a new job led to %d claims by a worker with 16 free slots, want 2", n)
+	}
+}
+
+func TestWorkerKeepsEverySlotBusy(t *testing.T) {
+	st := storetest.New(t)
+	var running, most atomic.Int32
+	release := make(chan struct{})
+	w := &worker.Worker{
+		Store: st,
+		Run: func(ctx context.Context, o runner.Options) (*result.Result, error) {
+			n := running.Add(1)
+			defer running.Add(-1)
+			for {
+				m := most.Load()
+				if n <= m || most.CompareAndSwap(m, n) {
+					break
+				}
+			}
+			<-release
+			return &result.Result{State: result.NotReproduced}, nil
+		},
+		ProjectsDir:  "/projects",
+		Concurrency:  4,
+		Lease:        10 * time.Second,
+		PollInterval: time.Minute,
+	}
+	var ids []uuid.UUID
+	for i := range 10 {
+		ids = append(ids, newReport(t, st, "p", fmt.Sprintf("/data/reports/r%d", i)))
+	}
+	start(t, w)
+	waitFor(t, 5*time.Second, "4 jobs running", func() bool { return running.Load() == 4 })
+	time.Sleep(200 * time.Millisecond)
+	if n := running.Load(); n != 4 {
+		t.Errorf("%d jobs running with 4 slots and 10 queued", n)
+	}
+	close(release)
+	// A finished job frees its slot and the next job starts without
+	// waiting for the 1 minute poll.
+	waitFor(t, 5*time.Second, "all jobs done", func() bool {
+		for _, id := range ids {
+			if getReport(t, st, id).JobState != store.JobDone {
+				return false
+			}
+		}
+		return true
+	})
+	if m := most.Load(); m != 4 {
+		t.Errorf("at most %d jobs ran at once, want 4", m)
 	}
 }
