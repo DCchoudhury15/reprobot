@@ -52,6 +52,13 @@ func loadMigrations() ([]migration, error) {
 // in one transaction that holds an advisory lock, so it is safe to call from
 // several processes at once.
 func (s *Store) Migrate(ctx context.Context) error {
+	return s.migrate(ctx, "")
+}
+
+// migrate is Migrate that stops after the migration named upTo (a file
+// name without .sql); "" applies them all. Tests use it to fill a database
+// as an older version left it.
+func (s *Store) migrate(ctx context.Context, upTo string) error {
 	migs, err := loadMigrations()
 	if err != nil {
 		return err
@@ -90,6 +97,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 
 	for _, m := range migs {
+		if upTo != "" && m.version > upTo {
+			break
+		}
 		if applied[m.version] {
 			continue
 		}

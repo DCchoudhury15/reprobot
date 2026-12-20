@@ -477,6 +477,12 @@ func (s *Store) CompleteJob(ctx context.Context, jobID int64, workerID string, o
 	); err != nil {
 		return err
 	}
+	// A report from GitHub now has a verdict to post (ClaimGitHubComment).
+	if _, err := tx.Exec(ctx, `
+		UPDATE reports SET github_comment_after = now()
+		WHERE id = $1 AND github_ghsa IS NOT NULL AND github_commented_at IS NULL`, reportID); err != nil {
+		return err
+	}
 	if err := notifyDone(ctx, tx, reportID); err != nil {
 		return err
 	}

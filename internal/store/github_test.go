@@ -77,11 +77,11 @@ func TestGitHubCommentQueue(t *testing.T) {
 		t.Errorf("error not stored")
 	}
 
-	// Once posted it is done for good.
+	// Once posted it is done for good, even with its retry time passed.
 	if err := st.GitHubCommented(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, st, "UPDATE reports SET github_comment_after = NULL")
+	exec(t, st, "UPDATE reports SET github_comment_after = now() - interval '1 minute'")
 	if c, err := st.ClaimGitHubComment(ctx, time.Minute); err != nil || c != nil {
 		t.Errorf("posted comment offered again: %+v %v", c, err)
 	}
@@ -102,6 +102,11 @@ func TestGitHubCommentGivesUp(t *testing.T) {
 	}
 	if c, err := st.ClaimGitHubComment(ctx, time.Minute); err != nil || c != nil {
 		t.Errorf("offered after %d attempts: %+v %v", store.MaxGitHubCommentAttempts, c, err)
+	}
+	// Given up, it is no longer due, so it leaves the index of due
+	// comments.
+	if n := count(t, st, "SELECT count(*) FROM reports WHERE github_comment_after IS NOT NULL"); n != 0 {
+		t.Errorf("%d comments still due after giving up", n)
 	}
 }
 
@@ -146,5 +151,84 @@ func TestGitHubCommentClaimOnce(t *testing.T) {
 		if n != 1 {
 			t.Errorf("report %s claimed %d times", id, n)
 		}
+	}
+}
+
+// The lookup of due comments must read a few pages however many reports
+// there are. The old lookup joined the waiting reports to every result.
+func TestGitHubCommentLookupReadsOnlyDueComments(t *testing.T) {
+	st := storetest.New(t)
+	// 30000 GitHub reports with their comment posted, 5000 whose job
+	// failed for good (no result, never due), and 2 due now.
+	exec(t, st, `INSERT INTO reports (project, dir, github_installation, github_repo, github_ghsa, github_commented_at)
+		SELECT 'p', '/d', 1, 'o/r', 'GHSA-' || g, now() FROM generate_series(1, 30000) g`)
+	exec(t, st, `INSERT INTO reports (project, dir, github_installation, github_repo, github_ghsa)
+		SELECT 'p', '/d', 1, 'o/r', 'GHSA-f' || g FROM generate_series(1, 5000) g`)
+	exec(t, st, `INSERT INTO reports (project, dir, github_installation, github_repo, github_ghsa, github_comment_after)
+		SELECT 'p', '/d', 1, 'o/r', 'GHSA-d' || g, now() - g * interval '1 second' FROM generate_series(1, 2) g`)
+	exec(t, st, `INSERT INTO results (report_id, state, result)
+		SELECT id, 'NOT_REPRODUCED', '{}' FROM reports WHERE github_ghsa NOT LIKE 'GHSA-f%'`)
+	exec(t, st, `ANALYZE reports`)
+	exec(t, st, `ANALYZE results`)
+
+	if n := planBlocks(t, st, store.ClaimCommentSQL, 60.0, store.MaxGitHubCommentAttempts); n > 60 {
+		t.Errorf("claiming a comment read %d pages with 35000 GitHub reports and 2 due, want at most 60", n)
+	}
+	c, err := st.ClaimGitHubComment(context.Background(), time.Minute)
+	if err != nil || c == nil || c.Ref.GHSA != "GHSA-d2" {
+		t.Fatalf("Claim = %+v, %v; want GHSA-d2, due the longest", c, err)
+	}
+}
+
+// Migration 0011 makes due the comments of reports that finished before
+// it, keeps a retry time already set, and leaves out comments that are
+// posted, given up, or whose job has not finished.
+func TestGitHubDueMigration(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, storetest.NewDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, "0010_duplicate_lookup"); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, st, `INSERT INTO reports (id, project, dir, github_installation, github_repo, github_ghsa,
+			github_comment_attempts, github_comment_after, github_commented_at) VALUES
+		('00000000-0000-0000-0000-00000000000a', 'p', '/d', 1, 'o/r', 'GHSA-a', 0, NULL, NULL),
+		('00000000-0000-0000-0000-00000000000b', 'p', '/d', 1, 'o/r', 'GHSA-b', 2, now() + interval '1 hour', NULL),
+		('00000000-0000-0000-0000-00000000000c', 'p', '/d', 1, 'o/r', 'GHSA-c', 8, now() - interval '1 hour', NULL),
+		('00000000-0000-0000-0000-00000000000d', 'p', '/d', 1, 'o/r', 'GHSA-d', 1, NULL, now()),
+		('00000000-0000-0000-0000-00000000000e', 'p', '/d', 1, 'o/r', 'GHSA-e', 0, NULL, NULL),
+		('00000000-0000-0000-0000-00000000000f', 'p', '/d', NULL, NULL, NULL, 0, NULL, NULL)`)
+	exec(t, st, `INSERT INTO results (report_id, state, result, created_at)
+		SELECT id, 'NOT_REPRODUCED', '{}', '2026-01-02T03:04:05Z' FROM reports WHERE id::text NOT LIKE '%e'`)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ id, want string }{
+		{"a", "2026-01-02 03:04:05+00"}, // finished: due from when it finished
+		{"b", "later"},                  // a retry time already set stays
+		{"c", "none"},                   // out of attempts
+		{"d", "none"},                   // posted
+		{"e", "none"},                   // job not finished
+		{"f", "none"},                   // not from GitHub
+	} {
+		var got string
+		err := st.Pool().QueryRow(ctx, `
+			SELECT CASE WHEN github_comment_after IS NULL THEN 'none'
+				WHEN github_comment_after > now() THEN 'later'
+				ELSE to_char(github_comment_after AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || '+00' END
+			FROM reports WHERE id = $1`, "00000000-0000-0000-0000-00000000000"+c.id).Scan(&got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("report %s: comment due %s, want %s", c.id, got, c.want)
+		}
+	}
+	got, err := st.ClaimGitHubComment(ctx, time.Minute)
+	if err != nil || got == nil || got.Ref.GHSA != "GHSA-a" {
+		t.Errorf("Claim after migrating = %+v, %v; want GHSA-a", got, err)
 	}
 }

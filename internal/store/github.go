@@ -26,35 +26,16 @@ type GitHubComment struct {
 	Fix      *result.FixCheck // nil without a fix check
 }
 
-// ClaimGitHubComment takes the oldest finished GitHub report whose comment
-// is due, and holds it for hold: until then no other caller gets it. It
-// returns nil, nil when none is due. A job that failed for good has no
-// result and gets no comment.
+// ClaimGitHubComment takes the GitHub report whose comment has been due
+// the longest, and holds it for hold: until then no other caller gets it.
+// It returns nil, nil when none is due. A comment is due from the time
+// the job finishes (CompleteJob); a job that failed for good has no result
+// and gets no comment.
 func (s *Store) ClaimGitHubComment(ctx context.Context, hold time.Duration) (*GitHubComment, error) {
 	c := &GitHubComment{}
 	var res, fix []byte
-	err := s.pool.QueryRow(ctx, `
-		UPDATE reports r SET
-			github_comment_attempts = r.github_comment_attempts + 1,
-			github_comment_after = now() + make_interval(secs => $1)
-		FROM results x
-		-- The conditions are checked again here: if another caller took the
-		-- row in between, Postgres re-checks them on the updated row and
-		-- this caller gets nothing instead of the same comment.
-		WHERE x.report_id = r.id
-		  AND r.github_commented_at IS NULL AND r.github_comment_attempts < $2
-		  AND (r.github_comment_after IS NULL OR r.github_comment_after <= now())
-		  AND r.id = (
-			SELECT r2.id FROM reports r2 JOIN results x2 ON x2.report_id = r2.id
-			WHERE r2.github_ghsa IS NOT NULL AND r2.github_commented_at IS NULL
-			  AND r2.github_comment_attempts < $2
-			  AND (r2.github_comment_after IS NULL OR r2.github_comment_after <= now())
-			ORDER BY r2.created_at
-			LIMIT 1
-			FOR UPDATE OF r2 SKIP LOCKED)
-		RETURNING r.id, r.github_installation, r.github_repo, r.github_ghsa, r.github_comment_attempts, x.result, x.fix`,
-		hold.Seconds(), MaxGitHubCommentAttempts,
-	).Scan(&c.ReportID, &c.Ref.Installation, &c.Ref.Repo, &c.Ref.GHSA, &c.Attempts, &res, &fix)
+	row := s.pool.QueryRow(ctx, claimCommentSQL, hold.Seconds(), MaxGitHubCommentAttempts)
+	err := row.Scan(&c.ReportID, &c.Ref.Installation, &c.Ref.Repo, &c.Ref.GHSA, &c.Attempts, &res, &fix)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -74,6 +55,30 @@ func (s *Store) ClaimGitHubComment(ctx context.Context, hold time.Duration) (*Gi
 	return c, nil
 }
 
+// claimCommentSQL takes the comment that has been due the longest. The
+// inner query walks reports_github_due_idx, which holds only comments that
+// are due or wait for a retry, so it reads a few pages however many
+// reports there are.
+const claimCommentSQL = `
+		UPDATE reports r SET
+			github_comment_attempts = r.github_comment_attempts + 1,
+			github_comment_after = now() + make_interval(secs => $1)
+		FROM results x
+		-- The conditions are checked again here: if another caller took the
+		-- row in between, Postgres re-checks them on the updated row and
+		-- this caller gets nothing instead of the same comment.
+		WHERE x.report_id = r.id
+		  AND r.github_commented_at IS NULL AND r.github_comment_attempts < $2
+		  AND r.github_comment_after <= now()
+		  AND r.id = (
+			SELECT id FROM reports
+			WHERE github_commented_at IS NULL AND github_comment_after <= now()
+			  AND github_comment_attempts < $2
+			ORDER BY github_comment_after
+			LIMIT 1
+			FOR UPDATE SKIP LOCKED)
+		RETURNING r.id, r.github_installation, r.github_repo, r.github_ghsa, r.github_comment_attempts, x.result, x.fix`
+
 // GitHubCommented records that the comment was posted.
 func (s *Store) GitHubCommented(ctx context.Context, reportID uuid.UUID) error {
 	_, err := s.pool.Exec(ctx, `
@@ -83,10 +88,14 @@ func (s *Store) GitHubCommented(ctx context.Context, reportID uuid.UUID) error {
 }
 
 // GitHubCommentFailed records a failed post. The comment is tried again
-// after retry, until MaxGitHubCommentAttempts.
+// after retry, until MaxGitHubCommentAttempts; after the last attempt it is
+// no longer due.
 func (s *Store) GitHubCommentFailed(ctx context.Context, reportID uuid.UUID, retry time.Duration, errText string) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE reports SET github_comment_after = now() + make_interval(secs => $2), github_comment_error = $3
-		WHERE id = $1`, reportID, retry.Seconds(), truncate(cleanText(errText), 2000))
+		UPDATE reports SET
+			github_comment_after = CASE WHEN github_comment_attempts < $4
+				THEN now() + make_interval(secs => $2) END,
+			github_comment_error = $3
+		WHERE id = $1`, reportID, retry.Seconds(), truncate(cleanText(errText), 2000), MaxGitHubCommentAttempts)
 	return err
 }
