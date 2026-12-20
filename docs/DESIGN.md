@@ -71,7 +71,11 @@ limits:
    the report id plus a hash of the reproducer, so a retried submit does not
    create a second job. Workers hear of the new job at once (a Postgres
    notification) and claim it through an index that holds only the jobs
-   still to run, so finished jobs never slow a claim down.
+   still to run, so finished jobs never slow a claim down. Each worker
+   claims from one loop, and only while it has a free job slot, so the
+   load on the database grows with the number of workers, not with the
+   number of slots. A client that waits for the verdict (`?wait=`) is
+   answered from a second notification, sent when the job finishes.
 2. **Claim check.** Cheap, no build. Look for function names, file paths and
    `file:line` references in the claim and check that they exist at that
    commit with `git grep`. A report that cites code that does not exist is

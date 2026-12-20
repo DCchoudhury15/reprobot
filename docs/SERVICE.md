@@ -98,15 +98,22 @@ reprobot worker \
   job with a Postgres notification, and each worker keeps one connection
   listening for it. Retries after a failure and jobs whose worker died are
   found by polling (`--poll`, 1 second). A connection pooler in
-  transaction mode (PgBouncer) does not pass notifications on; point the
-  workers straight at Postgres, or they fall back to polling and say so in
-  the log.
+  transaction mode (PgBouncer) does not pass notifications on; point
+  `serve` and the workers straight at Postgres, or they fall back to
+  polling and say so in the log.
+- Each worker has one loop that claims jobs, and it claims only while a
+  job slot is free. So an idle worker asks the database once per poll
+  however many slots it has, and a new job wakes one claim per worker, not
+  one per slot. On a test with 4 idle workers of 16 slots each, a burst of
+  200 reports took 3 claims per report instead of 34, and an idle worker
+  held 2 database connections instead of 13.
 - Both commands apply the database migrations at start. An advisory lock
   makes it safe to start several processes at once.
 - Workers read reports from the paths the server stored, so `serve` and all
   workers must see the data directory at the same path.
 - Stop with SIGINT or SIGTERM. `serve` finishes open requests (at most 30
-  seconds). `worker` cancels the jobs it is running and puts them back in
+  seconds); a request that waits for a verdict gets the report as it is
+  at once. `worker` cancels the jobs it is running and puts them back in
   the queue.
 
 ## API
@@ -165,6 +172,18 @@ then, once the job is done, `state` (`FOUND`, `RANGE` or `CANNOT_TELL`),
 `commits` (how many commits were in range), `steps` (each commit run: its
 `verdict` good, bad or skip, `state` and `reason`) and `signed`. The
 verdicts are the same as `reprobot run --bisect` (see Bisect in DESIGN.md).
+
+Add `?wait=SECONDS` (at most 50) to wait for the verdict instead of
+polling: the answer comes as soon as the job is done or failed for good,
+or when the time is up, whichever is first. It is the same JSON either
+way; look at `state`. `serve` hears finished jobs from a Postgres
+notification, so the answer comes within milliseconds of the result. A
+report the token may not read is a `404` at once, as without `wait`.
+
+```sh
+curl -H "Authorization: Bearer $REPROBOT_TOKEN" \
+  "http://127.0.0.1:8080/v1/reports/$ID?wait=50"
+```
 
 `GET /reports/{id}` is the same as an HTML page, with no JavaScript.
 
@@ -308,7 +327,10 @@ follow the same rules as uploads.
 - Comments wait in the database. A failed post (GitHub down, a bad key) is
   tried again after 30s, 1m, 2m and so on (at most an hour), 8 times in
   all; the last error is kept in `reports.github_comment_error`. A job that
-  failed for good gets no comment.
+  failed for good gets no comment. A comment is due from the moment its
+  job finishes, and the workers look for due comments through an index
+  that holds only those, so the look costs the same with a million
+  reports as with ten.
 
 Not built yet: the webhook does not set a `fix_commit` or `good_commit`, and new comments
 on the advisory are not read (a reporter who fixes a block files a new

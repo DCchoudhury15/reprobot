@@ -237,6 +237,7 @@ same with a `good_commit` field.
 - 🎫 **API tokens.** Reporters see only their own reports; maintainers see their projects.
 - ⏱️ **Rate limits.** Each token can send 20 reports an hour by default.
 - 🔁 **Safe retries.** The same `Idempotency-Key` never creates a second report.
+- ⚡ **No polling.** `GET /v1/reports/{id}?wait=50` answers as soon as the verdict is ready.
 - ✍️ **Signing.** Workers can sign every result, and the API serves the public key.
 - 🐙 **GitHub App.** Private vulnerability reports on GitHub are checked, and the verdict is posted back as a comment on the advisory.
 
