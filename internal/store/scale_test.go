@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/DCchoudhury15/reprobot/internal/result"
 	"github.com/DCchoudhury15/reprobot/internal/store"
 	"github.com/DCchoudhury15/reprobot/internal/store/storetest"
 )
@@ -133,5 +134,74 @@ func TestListenJobsHearsNewJobs(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("ListenJobs did not return after cancel")
+	}
+}
+
+func TestListenDoneHearsFinishedJobs(t *testing.T) {
+	st := storetest.New(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	listening := make(chan struct{}, 10)
+	finished := make(chan uuid.UUID, 10)
+	done := make(chan error, 1)
+	go func() {
+		done <- st.ListenDone(ctx, func() { listening <- struct{}{} }, func(id uuid.UUID) { finished <- id })
+	}()
+	select {
+	case <-listening:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ListenDone did not start listening")
+	}
+	expect := func(what string, want uuid.UUID) {
+		t.Helper()
+		select {
+		case got := <-finished:
+			if got != want {
+				t.Errorf("%s: heard report %s, want %s", what, got, want)
+			}
+		case <-time.After(500 * time.Millisecond):
+			if want != uuid.Nil {
+				t.Errorf("%s: heard nothing within 500 ms", what)
+			}
+		}
+	}
+	bg := context.Background()
+
+	a, _ := newReport(t, st, "p")
+	job := claimEventually(t, st, "w", time.Minute)
+	if err := st.Complete(bg, job.ID, "w", &result.Result{State: result.NotReproduced}); err != nil {
+		t.Fatal(err)
+	}
+	expect("completed job", a)
+
+	b, bJob := newReport(t, st, "p")
+	claimEventually(t, st, "w", time.Minute)
+	if err := st.Fail(bg, bJob, "w", "boom"); err != nil {
+		t.Fatal(err)
+	}
+	expect("failed job with attempts left", uuid.Nil)
+	exec(t, st, "UPDATE jobs SET run_after = now(), max_attempts = 2 WHERE id = $1", bJob)
+	claimEventually(t, st, "w", time.Minute)
+	if err := st.Fail(bg, bJob, "w", "boom"); err != nil {
+		t.Fatal(err)
+	}
+	expect("job failed for good", b)
+
+	c, cJob := newReport(t, st, "p")
+	exec(t, st, "UPDATE jobs SET max_attempts = 1 WHERE id = $1", cJob)
+	claimEventually(t, st, "w", 50*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	if j, err := st.Claim(bg, "w2", time.Minute); err != nil || j != nil {
+		t.Fatalf("Claim = %+v, %v; want no work", j, err)
+	}
+	expect("lease expired on the last attempt", c)
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("ListenDone after cancel = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ListenDone did not return after cancel")
 	}
 }

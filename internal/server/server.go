@@ -64,6 +64,8 @@ type Server struct {
 	// GitHub, when set, takes private vulnerability reports from a GitHub
 	// App at POST /v1/github/webhook.
 	GitHub *GitHubIntake
+
+	waits waiters // requests that wait for a report to finish
 }
 
 // Handler returns the HTTP handler with all routes.
@@ -615,8 +617,16 @@ func (s *Server) loadReport(ctx context.Context, rawID string) (*reportView, err
 }
 
 func (s *Server) reportJSON(w http.ResponseWriter, r *http.Request) {
-	v, err := s.loadReport(r.Context(), r.PathValue("id"))
+	wait, err := waitParam(r)
 	if err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.waitReport(r.Context(), r.PathValue("id"), wait)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return // the client left while waiting
+		}
 		writeError(w, err)
 		return
 	}

@@ -202,6 +202,10 @@ func (s *Store) CreateReport(ctx context.Context, in ReportInput) (reportID uuid
 // new job.
 const jobsChannel = "reprobot_jobs"
 
+// doneChannel is the Postgres notification channel that hears of every
+// finished job: done, or failed for good. The payload is the report id.
+const doneChannel = "reprobot_done"
+
 // ListenJobs calls wake each time a new job is queued, until ctx ends or
 // the connection fails; it returns the reason. It uses a connection of its
 // own, outside the pool, and calls wake once as soon as it listens, for
@@ -209,6 +213,25 @@ const jobsChannel = "reprobot_jobs"
 // its backoff, an expired lease) are not announced: workers still poll for
 // those.
 func (s *Store) ListenJobs(ctx context.Context, wake func()) error {
+	return s.listen(ctx, jobsChannel, wake, func(string) { wake() })
+}
+
+// ListenDone calls done with the report id each time a job finishes (done,
+// or failed for good), until ctx ends or the connection fails; it returns
+// the reason. It uses a connection of its own, outside the pool. It calls
+// listening once as soon as it listens: a job may have finished before,
+// so a caller checks again then what it waits for.
+func (s *Store) ListenDone(ctx context.Context, listening func(), done func(reportID uuid.UUID)) error {
+	return s.listen(ctx, doneChannel, listening, func(payload string) {
+		if id, err := uuid.Parse(payload); err == nil {
+			done(id)
+		}
+	})
+}
+
+// listen calls ready once it listens on channel, then got with the payload
+// of each notification, until ctx ends or the connection fails.
+func (s *Store) listen(ctx context.Context, channel string, ready func(), got func(payload string)) error {
 	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
 	if err != nil {
 		return err
@@ -218,16 +241,25 @@ func (s *Store) ListenJobs(ctx context.Context, wake func()) error {
 		defer cancel()
 		conn.Close(cctx)
 	}()
-	if _, err := conn.Exec(ctx, "LISTEN "+jobsChannel); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
 		return err
 	}
-	wake()
+	ready()
 	for {
-		if _, err := conn.WaitForNotification(ctx); err != nil {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
 			return err
 		}
-		wake()
+		got(n.Payload)
 	}
+}
+
+// notifyDone announces in tx that the job of reportID finished. Postgres
+// delivers it at commit, so a listener that reads the report sees the
+// outcome.
+func notifyDone(ctx context.Context, tx pgx.Tx, reportID uuid.UUID) error {
+	_, err := tx.Exec(ctx, "SELECT pg_notify($1, $2)", doneChannel, reportID.String())
+	return err
 }
 
 // Job is a claimed job.
@@ -297,11 +329,16 @@ func (s *Store) claimOnce(ctx context.Context, workerID string, lease time.Durat
 	}
 
 	if state == JobRunning && attempts >= maxAttempts {
-		if _, err := tx.Exec(ctx, `
+		var reportID uuid.UUID
+		if err := tx.QueryRow(ctx, `
 			UPDATE jobs SET state = 'failed',
 				last_error = 'lease of ' || coalesce(lease_owner, '') || ' expired on the last attempt',
 				lease_expires_at = NULL, updated_at = now()
-			WHERE id = $1`, id); err != nil {
+			WHERE id = $1
+			RETURNING report_id`, id).Scan(&reportID); err != nil {
+			return nil, false, err
+		}
+		if err := notifyDone(ctx, tx, reportID); err != nil {
 			return nil, false, err
 		}
 		return nil, true, tx.Commit(ctx)
@@ -440,6 +477,9 @@ func (s *Store) CompleteJob(ctx context.Context, jobID int64, workerID string, o
 	); err != nil {
 		return err
 	}
+	if err := notifyDone(ctx, tx, reportID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -448,7 +488,14 @@ func (s *Store) CompleteJob(ctx context.Context, jobID int64, workerID string, o
 // otherwise it is marked failed. It returns ErrLeaseLost if workerID does
 // not hold the lease.
 func (s *Store) Fail(ctx context.Context, jobID int64, workerID string, errText string) error {
-	tag, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var reportID uuid.UUID
+	var state string
+	err = tx.QueryRow(ctx, `
 		UPDATE jobs SET
 			state = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
 			run_after = CASE WHEN attempts < max_attempts
@@ -458,15 +505,22 @@ func (s *Store) Fail(ctx context.Context, jobID int64, workerID string, errText 
 			lease_owner = NULL,
 			lease_expires_at = NULL,
 			updated_at = now()
-		WHERE id = $1 AND lease_owner = $2 AND state = 'running'`,
-		jobID, workerID, truncate(cleanText(errText), maxErrorBytes), maxBackoff.Seconds())
+		WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+		RETURNING report_id, state`,
+		jobID, workerID, truncate(cleanText(errText), maxErrorBytes), maxBackoff.Seconds(),
+	).Scan(&reportID, &state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrLeaseLost
+	if state == JobFailed {
+		if err := notifyDone(ctx, tx, reportID); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 type querier interface {

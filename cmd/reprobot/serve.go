@@ -143,6 +143,14 @@ func serveCmd(args []string) int {
 	defer st.Close()
 
 	srv := &server.Server{Store: st, DataDir: *dataDir, ProjectsDir: *projectsDir, Tokens: tokens, ReportsPerHour: *perHour, SigningKeyPEM: pubPEM, GitHub: intake}
+	// Hears finished jobs for requests that wait for them (?wait=). It
+	// stops on the signal, which also ends those waits, so shutdown is
+	// not held up by them.
+	var listened sync.WaitGroup
+	defer listened.Wait()
+	lctx, lcancel := context.WithCancel(ctx)
+	defer lcancel() // runs before the Wait above, also on an early return
+	listened.Go(func() { srv.Listen(lctx) })
 	hs := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
