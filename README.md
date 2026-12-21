@@ -41,7 +41,7 @@ tells you whether it really crashed.
   crash they claim. They pick a build profile by name and cannot touch a
   single build flag.
 - **The maintainers** write one `project.yaml`: the repo, the build image and
-  the sanitizer builds.
+  the sanitizer builds. `reprobot init` writes a first one for them.
 - **Each run** gets no network, a read-only filesystem, no Linux capabilities,
   and CPU, memory and time limits. `repeat` is 5 by default, and several runs
   go at the same time (`--parallel N` to choose).
@@ -167,6 +167,24 @@ reprobot run --project project.yaml path/to/repro.yaml
 `CGO_ENABLED=0` gives a static binary. It is also the crash check inside
 every run container, so it works from any directory.
 
+No `project.yaml` yet? `reprobot init` writes one. It picks the build
+(autotools, a configure script, CMake, Meson or a Makefile), writes ASan and
+UBSan profiles, builds once in the sandbox and lists the programs the build
+made as the outputs:
+
+```sh
+reprobot init --repo https://github.com/jqlang/jq.git \
+  --configure "--with-oniguruma=no" --cflags "-std=gnu17" > project.yaml
+```
+
+Most projects need an option or two of their own (`--configure`,
+`--cflags`). On the four projects in the eval, one or two options were
+enough: jq (the two above), libxml2 (`--without-python`), curl
+(`--without-ssl`) and pcre2 (none). Each file it wrote reproduced that
+project's CVE in 3 of 3 runs and gave `FIXED` on the fix commit. Check the
+file before you use it: the outputs should be only the programs reproducers
+run.
+
 Try it on `testdata/fixtures/tinyparse`. Exit codes: `0` reproduced as
 claimed, `1` any other verdict, `2` usage error, `3` infrastructure error.
 Add `--json` for the full result. Builds are kept in the cache;
@@ -256,7 +274,9 @@ reprobot verify --key keys/signing.pub result.json
 ```
 
 It is a standard [DSSE](https://github.com/secure-systems-lab/dsse) envelope
-signed with Ed25519, so other DSSE tools can check it too.
+signed with Ed25519, so other DSSE tools can check it too. In the service,
+`reprobot signer` can hold the key on a machine that runs no reports, so a
+sandbox escape cannot reach it (see [docs/SERVICE.md](docs/SERVICE.md)).
 
 ## Status
 

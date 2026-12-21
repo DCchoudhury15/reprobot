@@ -284,10 +284,14 @@ CI runs the sandbox tests both ways.
 
 Workers hold one secret at most: the signing key, when they run with
 `--sign-key`. Code that escapes the sandbox onto a worker host could read
-that key and sign false verdicts. So keep the key only on worker hosts, give
-each deployment its own key, and make a new key (and publish the new public
-key) if a worker host may have been reached. Without `--sign-key`, workers
-hold no secrets: inputs go in, results come out.
+that key and sign false verdicts. To avoid that, workers can run with
+`--sign-later`: they store the exact JSON of each result, and
+`reprobot signer`, on a host that runs no reports, signs it (see Keeping
+the key off the workers in SERVICE.md). A worker that was taken over can
+still store false results while it is held, so give each deployment its
+own key and make a new key (and publish the new public key) if a worker
+host may have been reached. Without `--sign-key`, workers hold no secrets:
+inputs go in, results come out.
 
 ## How we know it works
 

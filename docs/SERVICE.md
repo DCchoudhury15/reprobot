@@ -190,7 +190,9 @@ curl -H "Authorization: Bearer $REPROBOT_TOKEN" \
 `GET /v1/reports/{id}/signed` returns the signed result (see Signed results
 below), with the same access rules as the report. It is `404` when the
 report has no signed result. The report JSON has `"signed": true` when it
-has one.
+has one, and `"sign_pending": true` while the result waits for
+`reprobot signer` (see Keeping the key off the workers below). A request
+with `?wait=` waits for the signature too.
 
 `GET /v1/reports/{id}/fix/signed` returns the signed fix check, with the
 same rules. It is `404` when the report has no signed fix check.
@@ -230,10 +232,37 @@ curl -s -H "Authorization: Bearer $REPROBOT_TOKEN" \
 
 Results finished before the worker had a key are not signed afterwards.
 
-The key is the only secret a worker holds, and the job sandbox runs on the
-same host. Keep it readable only by the worker user, use one key per
-deployment, and switch to a new key if a worker host may have been reached
-(see Sandbox in DESIGN.md).
+### Keeping the key off the workers
+
+With `--sign-key` the key sits on the same host as the job sandbox, so
+code that escapes a sandbox could read it. To keep it elsewhere, start the
+workers with `--sign-later` instead and run `reprobot signer` on a machine
+that runs no reports:
+
+```sh
+reprobot worker ... --sign-later
+reprobot signer --db postgres://... --sign-key /etc/reprobot/signing.key
+```
+
+A worker with `--sign-later` stores the exact JSON it would have signed
+(as `text`, byte for byte) and no envelope. The signer hears each finished
+job from Postgres, signs that JSON, stores the envelope in its place and
+announces it, so a request waiting with `?wait=` answers once the result is
+signed. It also looks every second (`--poll`), for times it was not
+listening. Unsigned results are found through a partial index, so the look
+does not slow down as results pile up. Several signers can run at once:
+each skips the rows another one holds.
+
+What this protects: someone who breaks out of a sandbox cannot take the
+key, so they cannot sign verdicts of their own after they lose the host.
+What it does not: while they control a worker, they can still store a
+false result, and the signer will sign it. So still switch to a new key if
+a worker host may have been reached; the signer host needs the same care
+as the key.
+
+`--sign-key` and `--sign-later` do not go together. While no signer runs,
+results with `--sign-later` stay unsigned and `sign_pending`, and waiting
+requests wait until their `wait` time is up.
 
 ## GitHub App
 
@@ -273,6 +302,15 @@ gets `401`. The App key on `serve` is optional; with it, a report whose
 reprobot block cannot be used gets a comment saying why. The worker needs
 the key to post verdicts. `--public-url` adds a link to the result page.
 For GitHub Enterprise Server, set `--github-api-url` on both.
+
+Not tried against GitHub itself yet: the App is tested against GitHub's
+documented payloads and a stand-in API. GitHub's API for comments on
+advisories (`POST /repos/{owner}/{repo}/security-advisories/{ghsa}/comments`)
+has been a public preview since October 2026 and works on public
+repositories only, and its docs say the comment's author must be an
+advisory collaborator, security manager or repository admin. If GitHub
+refuses the comment, the verdict is still on the result page, and reprobot
+tries the comment again, up to 8 times.
 
 The repository is matched to a project by the project's `repo` (for
 example `https://github.com/curl/curl.git`). A repository with no project,
