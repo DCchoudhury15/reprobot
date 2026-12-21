@@ -304,6 +304,9 @@ func (p *Project) validate(v *invalid) {
 	}
 }
 
+// ValidID reports whether s can be a project or profile id.
+func ValidID(s string) bool { return idRe.MatchString(s) }
+
 // ValidCommit accepts a 7 to 40 char hex hash or a tag name. Tag names
 // start with a letter or digit, so they can never be read as a git option.
 func ValidCommit(s string) bool {
