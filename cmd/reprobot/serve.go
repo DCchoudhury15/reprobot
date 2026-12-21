@@ -198,6 +198,7 @@ func workerCmd(args []string) int {
 	lease := fs.Duration("lease", worker.DefaultLease, "job lease; renewed every lease/3 while a job runs")
 	poll := fs.Duration("poll", worker.DefaultPollInterval, "wait between checks when the queue is empty")
 	signKey := fs.String("sign-key", "", "sign every result with this key (see reprobot keygen)")
+	signLater := fs.Bool("sign-later", false, "leave every result for reprobot signer to sign, so the key need not be on this machine; not with --sign-key")
 	ghAppID := fs.String("github-app-id", "", "GitHub App client ID or app ID; posts verdicts on reports that came from GitHub")
 	ghAppKey := fs.String("github-app-key", "", "GitHub App private key (PEM file), with --github-app-id")
 	ghAPI := fs.String("github-api-url", github.DefaultBaseURL, "GitHub REST API base URL (for GitHub Enterprise Server)")
@@ -223,6 +224,11 @@ func workerCmd(args []string) int {
 	}
 	if *publicURL != "" && !strings.HasPrefix(*publicURL, "https://") && !strings.HasPrefix(*publicURL, "http://") {
 		return fail(fmt.Errorf("--public-url must start with https:// or http://"))
+	}
+	if *signKey != "" && *signLater {
+		fmt.Fprintln(os.Stderr, "reprobot worker: --sign-key and --sign-later do not go together")
+		fs.Usage()
+		return 2
 	}
 	var key ed25519.PrivateKey
 	if *signKey != "" {
@@ -268,6 +274,7 @@ func workerCmd(args []string) int {
 		Lease:        *lease,
 		PollInterval: *poll,
 		SignKey:      key,
+		SignLater:    *signLater,
 	}
 	bc, bm := bud.Size()
 	slog.Info("worker started", "concurrency", jobs, "cpus", bc, "memory_mb", bm, "lease", *lease, "github", app != nil)
@@ -282,6 +289,45 @@ func workerCmd(args []string) int {
 		return fail(err)
 	}
 	slog.Info("worker stopped")
+	return 0
+}
+
+// signerCmd signs the results that workers started with --sign-later
+// left in the database, until SIGINT or SIGTERM.
+func signerCmd(args []string) int {
+	fs := flag.NewFlagSet("signer", flag.ContinueOnError)
+	dbURL := fs.String("db", "", "Postgres URL (required)")
+	signKey := fs.String("sign-key", "", "the signing key (see reprobot keygen) (required)")
+	poll := fs.Duration("poll", worker.DefaultPollInterval, "wait between looks for unsigned results when no finished job is announced")
+	if code := parseFlags(fs, args, "db", "sign-key"); code >= 0 {
+		return code
+	}
+	if *poll <= 0 {
+		fmt.Fprintln(os.Stderr, "reprobot signer: --poll must be positive")
+		fs.Usage()
+		return 2
+	}
+	fail := func(err error) int {
+		fmt.Fprintln(os.Stderr, "reprobot signer:", err)
+		return 1
+	}
+	key, err := sign.LoadPrivateKey(*signKey)
+	if err != nil {
+		return fail(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	st, err := openStore(ctx, *dbURL)
+	if err != nil {
+		return fail(err)
+	}
+	defer st.Close()
+	slog.Info("signer started", "keyid", sign.KeyID(key.Public().(ed25519.PublicKey)))
+	s := &worker.Signer{Store: st, Key: key, PollInterval: *poll}
+	if err := s.Serve(ctx); err != nil {
+		return fail(err)
+	}
+	slog.Info("signer stopped")
 	return 0
 }
 

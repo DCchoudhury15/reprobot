@@ -16,6 +16,7 @@ const usage = `usage:
   reprobot run --project project.yaml [--cache DIR] [--parallel N] [--fix COMMIT | --bisect GOOD] [--json | --sign-key KEY] repro.yaml
   reprobot serve [flags]
   reprobot worker [flags]
+  reprobot signer --db URL --sign-key KEY
   reprobot token NAME >> tokens-file
   reprobot cache prune [--cache DIR] [--unused-for AGE] [--dry-run]
   reprobot keygen DIR
@@ -44,6 +45,8 @@ func main() {
 		os.Exit(serveCmd(args))
 	case "worker":
 		os.Exit(workerCmd(args))
+	case "signer":
+		os.Exit(signerCmd(args))
 	case "token":
 		os.Exit(tokenCmd(args, os.Stdout, os.Stderr))
 	case "cache":

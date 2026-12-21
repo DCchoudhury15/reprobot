@@ -63,8 +63,14 @@ func finished(state string) bool {
 	return state != store.JobQueued && state != store.JobRunning
 }
 
+// ready reports whether a wait for v is over: its job is finished and its
+// result is not waiting for the signer.
+func ready(v *reportView) bool {
+	return finished(v.State) && !v.SignPending
+}
+
 // waitReport is loadReport that first waits up to wait for the report's
-// job to finish. A report the caller may not read is nil at once, as in
+// job to finish (and its result to be signed, with worker --sign-later). A report the caller may not read is nil at once, as in
 // loadReport.
 func (s *Server) waitReport(ctx context.Context, rawID string, wait time.Duration) (*reportView, error) {
 	id, err := uuid.Parse(rawID)
@@ -78,7 +84,7 @@ func (s *Server) waitReport(ctx context.Context, rawID string, wait time.Duratio
 		// still ends this wait.
 		ch, release := s.waits.add(id)
 		v, err := s.loadReport(ctx, rawID)
-		if err != nil || v == nil || finished(v.State) {
+		if err != nil || v == nil || ready(v) {
 			release()
 			return v, err
 		}

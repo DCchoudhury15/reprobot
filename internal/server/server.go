@@ -506,6 +506,9 @@ type reportView struct {
 	Related []string `json:"related"`
 	// Signed is true when a signed result is at /v1/reports/{id}/signed.
 	Signed bool `json:"signed"`
+	// SignPending is true while the result waits for reprobot signer
+	// (worker --sign-later). Its signed parts appear together.
+	SignPending bool `json:"sign_pending,omitempty"`
 	// Fix is the fix check; nil when the report asked for none.
 	Fix *fixView `json:"fix,omitempty"`
 	// Bisect is the bisect; nil when the report asked for none.
@@ -584,6 +587,7 @@ func (s *Server) loadReport(ctx context.Context, rawID string) (*reportView, err
 		Duplicates:  []string{},
 		Related:     []string{},
 		Signed:      rep.Envelope != nil,
+		SignPending: rep.SignPending,
 		envelope:    rep.Envelope,
 		fixEnvelope: rep.FixEnvelope,
 

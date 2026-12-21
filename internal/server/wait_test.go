@@ -247,3 +247,51 @@ func TestWaitEndsWhenTheServerStops(t *testing.T) {
 		t.Errorf("GET ?wait=30 after the server stopped = %d after %v, want an answer at once", w.code, w.took)
 	}
 }
+
+func TestWaitAlsoWaitsForTheSignature(t *testing.T) {
+	var srv *server.Server
+	e := newEnvWith(t, func(s *server.Server) { srv = s })
+	listening(t, srv)
+	ctx := context.Background()
+	id := queued(t, e.st, "")
+	job, err := e.st.Claim(ctx, "w", time.Minute)
+	if err != nil || job == nil {
+		t.Fatalf("Claim = %+v, %v", job, err)
+	}
+	// The worker leaves the result for the signer (worker --sign-later).
+	if err := e.st.CompleteJob(ctx, job.ID, "w", store.Outcome{
+		Result: &result.Result{State: result.NotReproduced}, Payload: []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := e.get(t, "/v1/reports/"+id.String())
+	v := decode[struct {
+		State       string `json:"state"`
+		Signed      bool   `json:"signed"`
+		SignPending bool   `json:"sign_pending"`
+	}](t, body)
+	if resp.StatusCode != http.StatusOK || v.State != store.JobDone || v.Signed || !v.SignPending {
+		t.Fatalf("GET = %d %+v, want done, not signed, sign_pending", resp.StatusCode, v)
+	}
+
+	got := e.getLater(t, "", "/v1/reports/"+id.String()+"?wait=10")
+	waitUntil(t, "the request waits for the signature", func() bool { return server.Waiting(srv) == 1 })
+	signedAt := time.Now()
+	if n, err := e.st.SignPending(ctx, 10, func(string, []byte) ([]byte, error) { return []byte("env"), nil }); n != 1 || err != nil {
+		t.Fatalf("SignPending = %d, %v", n, err)
+	}
+	w := recv(t, got, 15*time.Second)
+	if w.code != http.StatusOK || w.state != store.JobDone {
+		t.Fatalf("GET ?wait=10 = %d with state %q, want 200 done", w.code, w.state)
+	}
+	if late := time.Since(signedAt); late > 3*time.Second {
+		t.Errorf("answered %v after the result was signed, want at once", late)
+	}
+	_, body = e.get(t, "/v1/reports/"+id.String())
+	if v := decode[struct {
+		Signed      bool `json:"signed"`
+		SignPending bool `json:"sign_pending"`
+	}](t, body); !v.Signed || v.SignPending {
+		t.Errorf("after signing: signed %v, sign_pending %v", v.Signed, v.SignPending)
+	}
+}

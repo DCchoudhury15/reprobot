@@ -70,6 +70,10 @@ type Worker struct {
 	// it. Results are signed with their report id set, so a signed verdict
 	// names the report it is for.
 	SignKey ed25519.PrivateKey
+	// SignLater stores the exact JSON of every result for a Signer to sign
+	// instead, so the key does not have to be on the machine that runs
+	// reports. Not with SignKey.
+	SignLater bool
 	// Path finds the commits of a bisect; default runner.CommitPath.
 	Path runner.PathFunc
 	// Warm, when set, builds the fix commit of a fix check while the
@@ -116,6 +120,9 @@ func (w *Worker) Serve(ctx context.Context) error {
 	}
 	if w.ProjectsDir == "" {
 		return errors.New("worker: ProjectsDir must be set")
+	}
+	if w.SignKey != nil && w.SignLater {
+		return errors.New("worker: SignKey and SignLater do not go together")
 	}
 	n := max(w.Concurrency, 1)
 	id := w.ID
@@ -296,13 +303,7 @@ func (w *Worker) process(ctx context.Context, owner string, job *store.Job) {
 			attrs = append(attrs, "bisect", bisect.Bisect)
 		}
 		log.Info("job done", attrs...)
-		if out.Envelope, err = w.envelope(sign.PayloadType, res); err == nil && fix != nil {
-			out.FixEnvelope, err = w.envelope(sign.FixPayloadType, fix)
-		}
-		if err == nil && bisect != nil {
-			out.BisectEnvelope, err = w.envelope(sign.BisectPayloadType, bisect)
-		}
-		if err == nil {
+		if err = w.seal(&out); err == nil {
 			err = w.Store.CompleteJob(sctx, job.ID, owner, out)
 		}
 	}
@@ -311,16 +312,40 @@ func (w *Worker) process(ctx context.Context, owner string, job *store.Job) {
 	}
 }
 
-// envelope returns v signed as payloadType, or nil without a SignKey.
-func (w *Worker) envelope(payloadType string, v any) ([]byte, error) {
-	if w.SignKey == nil {
-		return nil, nil
+// seal signs every part of out with SignKey or, with SignLater, leaves
+// the exact JSON of each part for the signer (store.SignPending).
+func (w *Worker) seal(out *store.Outcome) error {
+	var err error
+	if out.Envelope, out.Payload, err = w.signed(sign.PayloadType, out.Result); err != nil {
+		return err
 	}
-	payload, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
+	if out.Fix != nil {
+		if out.FixEnvelope, out.FixPayload, err = w.signed(sign.FixPayloadType, out.Fix); err != nil {
+			return err
+		}
 	}
-	return json.Marshal(sign.SignAs(w.SignKey, payloadType, payload))
+	if out.Bisect != nil {
+		if out.BisectEnvelope, out.BisectPayload, err = w.signed(sign.BisectPayloadType, out.Bisect); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// signed returns v signed as payloadType with SignKey, or with SignLater
+// the JSON to sign; nothing without either.
+func (w *Worker) signed(payloadType string, v any) (envelope, payload []byte, err error) {
+	if w.SignKey == nil && !w.SignLater {
+		return nil, nil, nil
+	}
+	if payload, err = json.Marshal(v); err != nil {
+		return nil, nil, err
+	}
+	if w.SignLater {
+		return nil, payload, nil
+	}
+	envelope, err = json.Marshal(sign.SignAs(w.SignKey, payloadType, payload))
+	return envelope, nil, err
 }
 
 // heartbeat extends the lease every Lease/3 until ctx ends. When the lease

@@ -411,6 +411,10 @@ type Outcome struct {
 	// Bisect is the bisect, when the report asked for one.
 	Bisect         *result.Bisect
 	BisectEnvelope []byte // the signed bisect; nil when not signed
+	// Payload, FixPayload and BisectPayload are the exact JSON to sign,
+	// left for SignPending (worker --sign-later) in place of the
+	// envelopes. Payload nil means nothing is left to sign.
+	Payload, FixPayload, BisectPayload []byte
 }
 
 // CompleteJob stores the outcome and marks the job done, in one
@@ -467,13 +471,15 @@ func (s *Store) CompleteJob(ctx context.Context, jobID int64, workerID string, o
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO results (report_id, state, signature, site, result, envelope, fix_state, fix, fix_envelope,
-			bisect_state, bisect, bisect_envelope, project, owner, report_created_at)
+			bisect_state, bisect, bisect_envelope, project, owner, report_created_at,
+			payload, fix_payload, bisect_payload)
 		SELECT $1, $2, nullif($3, ''), nullif($4, ''), $5, $6, nullif($7, ''), $8, $9, nullif($10, ''), $11, $12,
-			r.project, r.owner, r.created_at
+			r.project, r.owner, r.created_at, $13, $14, $15
 		FROM reports r WHERE r.id = $1`,
 		reportID, string(res.State), cleanText(signature), cleanText(site), json.RawMessage(jsonbSafe(data)), envelopeArg(out.Envelope),
 		fixState, fixData, envelopeArg(out.FixEnvelope),
 		bisectState, bisectData, envelopeArg(out.BisectEnvelope),
+		envelopeArg(out.Payload), envelopeArg(out.FixPayload), envelopeArg(out.BisectPayload),
 	); err != nil {
 		return err
 	}
@@ -585,6 +591,7 @@ type Report struct {
 	GoodCommit     string           // empty when no bisect was asked for
 	Bisect         *result.Bisect   // nil until the job is done, or without GoodCommit
 	BisectEnvelope []byte           // the signed bisect; nil when not signed
+	SignPending    bool             // the result waits for SignPending to sign it
 }
 
 // GetReport returns one report. It returns ErrNotFound if there is none.
@@ -597,7 +604,7 @@ func (s *Store) GetReport(ctx context.Context, id uuid.UUID) (*Report, error) {
 			coalesce(r.fix_commit, ''), coalesce(r.good_commit, ''),
 			coalesce(j.id, 0), coalesce(j.state, ''), coalesce(j.attempts, 0), coalesce(j.max_attempts, 0),
 			coalesce(j.last_error, ''), coalesce(res.signature, ''), coalesce(res.site, ''), res.result, res.envelope,
-			res.fix, res.fix_envelope, res.bisect, res.bisect_envelope
+			res.fix, res.fix_envelope, res.bisect, res.bisect_envelope, coalesce(res.payload IS NOT NULL, false)
 		FROM reports r
 		LEFT JOIN LATERAL (
 			SELECT * FROM jobs WHERE jobs.report_id = r.id ORDER BY jobs.id DESC LIMIT 1
@@ -607,7 +614,7 @@ func (s *Store) GetReport(ctx context.Context, id uuid.UUID) (*Report, error) {
 	).Scan(&r.ID, &r.Project, &r.Reporter, &r.Owner, &r.ReproHash, &r.Dir, &r.CreatedAt,
 		&r.FixCommit, &r.GoodCommit,
 		&r.JobID, &r.JobState, &r.Attempts, &r.MaxAttempts,
-		&r.LastError, &r.Signature, &r.Site, &raw, &env, &fixRaw, &fixEnv, &bisectRaw, &bisectEnv)
+		&r.LastError, &r.Signature, &r.Site, &raw, &env, &fixRaw, &fixEnv, &bisectRaw, &bisectEnv, &r.SignPending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
