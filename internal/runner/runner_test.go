@@ -1314,13 +1314,16 @@ func TestAutoParallelFillsTheBudget(t *testing.T) {
 	d := f.deps()
 	var mu sync.Mutex
 	running, peak := 0, 0
-	gate := make(chan struct{})
+	gate, opened := make(chan struct{}), false
 	d.sandboxRun = func(ctx context.Context, s sandbox.Spec) (sandbox.Outcome, error) {
 		mu.Lock()
 		running++
 		peak = max(peak, running)
-		if running == 3 {
+		// Runs 4 and 5 can bring the count back to 3 before the first
+		// three have counted themselves out: open the gate only once.
+		if running == 3 && !opened {
 			close(gate)
+			opened = true
 		}
 		mu.Unlock()
 		select {
