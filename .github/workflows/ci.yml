@@ -2,8 +2,11 @@ name: ci
 
 on:
   push:
+    # Branches only. A version tag runs release.yml, which calls this file.
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,14 +30,17 @@ jobs:
         run: |
           docker pull -q gcc:15
           docker pull -q postgres:18-alpine
+          docker volume ls -q | sort > "$RUNNER_TEMP/volumes"
       - name: Unit and database tests
         run: go test -count=1 ./...
       - name: Sandbox tests through the docker command
         run: REPROBOT_DOCKER_CLI=1 go test -count=1 ./internal/sandbox/
       - name: End-to-end tests (real sanitizer builds in the sandbox)
         run: go test -count=1 -tags e2e ./internal/runner/ ./cmd/reprobot/
-      - name: No containers left behind
+      - name: No containers or volumes left behind
         run: |
           left=$(docker ps -a --filter label=reprobot=1 --format '{{.Names}} {{.Image}} {{.Status}}'
                  docker ps -a --filter label=reprobot-test=1 --format '{{.Names}} {{.Image}} {{.Status}}')
           if [ -n "$left" ]; then echo "$left"; exit 1; fi
+          left=$(docker volume ls -q | sort | comm -13 "$RUNNER_TEMP/volumes" -)
+          if [ -n "$left" ]; then xargs docker volume inspect <<< "$left"; exit 1; fi

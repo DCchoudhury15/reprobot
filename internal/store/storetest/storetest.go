@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,6 +32,11 @@ import (
 const EnvURL = "REPROBOT_TEST_DATABASE_URL"
 
 const image = "postgres:18-alpine"
+
+// lifetime is how long the container lives at most. A test binary that is
+// killed (go test's own timeout does that) never gets to stop, so the
+// container also ends by itself, and --rm then removes it and its volume.
+const lifetime = time.Hour
 
 var (
 	once        sync.Once
@@ -143,7 +149,11 @@ func setup() {
 		"--label", "reprobot-test=1",
 		"-e", "POSTGRES_PASSWORD="+pw,
 		"-p", "127.0.0.1::5432",
+		// timeout runs the image's own entrypoint and sends SIGINT, a fast
+		// shutdown for Postgres, when the lifetime is over.
+		"--entrypoint", "timeout",
 		image,
+		"-s", "INT", strconv.Itoa(int(lifetime.Seconds())), "docker-entrypoint.sh", "postgres",
 		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
 	).Output()
 	if err != nil {
@@ -192,7 +202,9 @@ func stop() {
 	containerID = ""
 	mu.Unlock()
 	if id != "" {
-		_ = exec.Command("docker", "rm", "-f", id).Run()
+		// -v: without it the database's volume stays on the disk, about
+		// 65 MB per test run. --rm does not cover docker rm -f.
+		_ = exec.Command("docker", "rm", "-f", "-v", id).Run()
 	}
 }
 
