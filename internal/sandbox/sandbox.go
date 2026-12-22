@@ -17,8 +17,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,6 +51,10 @@ type Spec struct {
 	Timeout          time.Duration // zero means no limit other than ctx
 	ReadOnlyRoot     bool
 	TmpfsMB          int // size of the /tmp tmpfs
+
+	// volumes are the paths the image declares with VOLUME. Run and Start
+	// look them up (see imageVolumes).
+	volumes []string
 }
 
 // Outcome is what happened.
@@ -195,6 +201,9 @@ func Run(ctx context.Context, s Spec) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
+	if s.volumes, err = imageVolumes(ctx, s); err != nil {
+		return Outcome{}, err
+	}
 	if e := engineFor(); e != nil {
 		cfg, err := createConfig(s, rt)
 		if err != nil {
@@ -215,10 +224,12 @@ func runCLI(ctx context.Context, s Spec, args []string, name string) (Outcome, e
 
 	// Remove the container on every path, also when ctx is cancelled.
 	// docker rm -f on a name that was never created only returns an error.
+	// -v removes the volumes Docker made for the image's VOLUME paths;
+	// without it every container leaves them on the host's disk.
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		_, _ = docker(cctx, "rm", "-f", name)
+		_, _ = docker(cctx, "rm", "-f", "-v", name)
 	}()
 
 	// docker create is not cut short by ctx. If the client were killed
@@ -376,6 +387,61 @@ func bind(m Mount) string {
 	return v
 }
 
+// hiddenVolume are the options of the tmpfs that hides a VOLUME path: empty,
+// not writable for the program, and too small to hold anything.
+const hiddenVolume = "rw,nosuid,nodev,mode=0555,size=64k"
+
+// imageVolumes returns the paths s.Image declares with VOLUME, sorted. It
+// returns none when the root may be written anyway.
+//
+// Docker mounts a new volume at every such path. That volume is writable,
+// also with a read-only root, and it is a plain directory on the host's
+// disk without a size limit: a program could fill the disk through it.
+func imageVolumes(ctx context.Context, s Spec) ([]string, error) {
+	if !s.ReadOnlyRoot {
+		return nil, nil
+	}
+	info, err := ensureImage(ctx, s.Image)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for v := range info.Config.Volumes {
+		// The daemon also takes a relative path, and "," or ":" would
+		// split the --mount and --tmpfs values. No real image has these.
+		if !path.IsAbs(v) || strings.ContainsAny(v, ",:\"\r\n") {
+			return nil, fmt.Errorf("sandbox: image %s declares VOLUME %q, which cannot be made read-only", s.Image, v)
+		}
+		out = append(out, path.Clean(v))
+	}
+	sort.Strings(out)
+	return slices.Compact(out), nil
+}
+
+// coverVolumes says how to take away the writable volumes of the image. A
+// path in readOnly gets a read-only volume, which still has the image's
+// files. A path in hidden has mounts of s below it. Docker cannot make
+// their mount points inside a read-only volume, so it gets a tmpfs with
+// the options hiddenVolume. Paths s mounts itself need nothing.
+func coverVolumes(s Spec) (readOnly, hidden []string) {
+	for _, v := range s.volumes {
+		own, above := v == "/tmp", false
+		for _, m := range s.Mounts {
+			t := path.Clean(m.Target)
+			own = own || t == v
+			above = above || strings.HasPrefix(t, v+"/")
+		}
+		switch {
+		case own:
+		case above:
+			hidden = append(hidden, v)
+		default:
+			readOnly = append(readOnly, v)
+		}
+	}
+	return readOnly, hidden
+}
+
 // createArgs builds the docker create command line. Values are passed in
 // --flag=value form so no value can be read as a flag.
 func createArgs(s Spec, name, runtime string) ([]string, error) {
@@ -407,6 +473,13 @@ func createArgs(s Spec, name, runtime string) ([]string, error) {
 	if s.ReadOnlyRoot {
 		args = append(args, "--read-only")
 	}
+	readOnly, hidden := coverVolumes(s)
+	for _, v := range readOnly {
+		args = append(args, "--mount=type=volume,destination="+v+",readonly")
+	}
+	for _, v := range hidden {
+		args = append(args, "--tmpfs="+v+":"+hiddenVolume)
+	}
 	if s.User != "" {
 		args = append(args, "--user="+s.User)
 	}
@@ -431,19 +504,26 @@ func createArgs(s Spec, name, runtime string) ([]string, error) {
 // It returns the sha256 digest from RepoDigests, or the image ID when the
 // image has no repo digest (for example, a locally built image).
 func ImageDigest(ctx context.Context, image string) (string, error) {
+	info, err := ensureImage(ctx, image)
+	if err != nil {
+		return "", err
+	}
+	return pickDigest(image, info.RepoDigests, info.ID), nil
+}
+
+// ensureImage describes an image, pulling it first when it is not there.
+func ensureImage(ctx context.Context, image string) (imageInfo, error) {
 	if image == "" || strings.HasPrefix(image, "-") {
-		return "", fmt.Errorf("sandbox: bad image %q", image)
+		return imageInfo{}, fmt.Errorf("sandbox: bad image %q", image)
 	}
 	info, err := inspectImage(ctx, image)
 	if err != nil {
 		if _, perr := docker(ctx, "pull", "--quiet", image); perr != nil {
-			return "", fmt.Errorf("image %s: %v; pull: %w", image, err, perr)
+			return info, fmt.Errorf("image %s: %v; pull: %w", image, err, perr)
 		}
-		if info, err = inspectImage(ctx, image); err != nil {
-			return "", err
-		}
+		return inspectImage(ctx, image)
 	}
-	return pickDigest(image, info.RepoDigests, info.ID), nil
+	return info, nil
 }
 
 // imageRef is what an image reference may hold: a name, a tag and a digest.
@@ -458,6 +538,9 @@ func validRef(image string) bool {
 type imageInfo struct {
 	ID          string `json:"Id"`
 	RepoDigests []string
+	Config      struct {
+		Volumes map[string]struct{}
+	}
 }
 
 func inspectImage(ctx context.Context, image string) (imageInfo, error) {

@@ -174,8 +174,9 @@ type containerConfig struct {
 
 type hostConfig struct {
 	Binds          []string
-	NetworkMode    string `json:",omitempty"`
-	Runtime        string `json:",omitempty"`
+	Mounts         []volumeMount `json:",omitempty"`
+	NetworkMode    string        `json:",omitempty"`
+	Runtime        string        `json:",omitempty"`
 	ReadonlyRootfs bool
 	CapDrop        []string
 	SecurityOpt    []string
@@ -186,6 +187,12 @@ type hostConfig struct {
 	Ulimits        []ulimit
 	Tmpfs          map[string]string
 	LogConfig      logConfig
+}
+
+type volumeMount struct {
+	Type     string
+	Target   string
+	ReadOnly bool
 }
 
 type ulimit struct {
@@ -228,6 +235,13 @@ func createConfig(s Spec, runtime string) (containerConfig, error) {
 	}
 	for _, m := range s.Mounts {
 		hc.Binds = append(hc.Binds, bind(m))
+	}
+	readOnly, hidden := coverVolumes(s)
+	for _, v := range readOnly {
+		hc.Mounts = append(hc.Mounts, volumeMount{Type: "volume", Target: v, ReadOnly: true})
+	}
+	for _, v := range hidden {
+		hc.Tmpfs[v] = hiddenVolume
 	}
 	env := make([]string, 0, len(keys))
 	for _, k := range keys {

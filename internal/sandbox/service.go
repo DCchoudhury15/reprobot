@@ -49,6 +49,9 @@ func Start(ctx context.Context, s Spec, ready string, wait time.Duration) (*Serv
 	if err != nil {
 		return nil, err
 	}
+	if s.volumes, err = imageVolumes(ctx, s); err != nil {
+		return nil, err
+	}
 	if e := engineFor(); e != nil {
 		cfg, err := createConfig(s, "")
 		if err != nil {
@@ -124,7 +127,7 @@ func startCLI(ctx context.Context, args []string, name, ready string, wait time.
 	remove := func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		_, _ = docker(cctx, "rm", "-f", name)
+		_, _ = docker(cctx, "rm", "-f", "-v", name)
 	}
 	cctx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	_, err := docker(cctx, args...)

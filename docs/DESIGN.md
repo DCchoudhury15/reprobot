@@ -282,6 +282,12 @@ context other than the default is in use, or `REPROBOT_DOCKER_CLI=1` is set,
 it drives the `docker` command instead. Both make the same container, and
 CI runs the sandbox tests both ways.
 
+An image can declare a `VOLUME`. Docker then mounts a new directory of the
+host's disk there, writable and without a size limit, also when the root is
+read-only. reprobot looks these paths up and mounts them read-only, with the
+image's files still in them, so a program can only write to `/tmp` and to
+its own output directory. The volumes are removed with the container.
+
 Workers hold one secret at most: the signing key, when they run with
 `--sign-key`. Code that escapes the sandbox onto a worker host could read
 that key and sign false verdicts. To avoid that, workers can run with
