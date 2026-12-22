@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"time"
 
 	"github.com/DCchoudhury15/reprobot/internal/replay"
@@ -21,7 +22,8 @@ const usage = `usage:
   reprobot token NAME >> tokens-file
   reprobot cache prune [--cache DIR] [--unused-for AGE] [--dry-run]
   reprobot keygen DIR
-  reprobot verify --key signing.pub ENVELOPE`
+  reprobot verify --key signing.pub ENVELOPE
+  reprobot version`
 
 func main() {
 	// The runner starts a copy of this program inside run containers as
@@ -58,6 +60,9 @@ func main() {
 		os.Exit(keygenCmd(args, os.Stdout, os.Stderr))
 	case "verify":
 		os.Exit(verifyCmd(args, os.Stdin, os.Stdout, os.Stderr))
+	case "version", "--version":
+		info, _ := debug.ReadBuildInfo()
+		fmt.Println("reprobot", versionOf(version, info))
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

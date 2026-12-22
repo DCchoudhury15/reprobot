@@ -122,7 +122,7 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
 .why{margin-top:14px;max-width:430px;text-align:center;font-size:15.5px;color:#c3cbc6;min-height:74px}
 
 .get{padding:130px 0 60px;text-align:left}
-.cmd{display:flex;align-items:center;gap:14px;margin-top:28px;max-width:760px;padding:16px 18px;border:1px solid var(--line2);border-radius:2px;background:rgba(6,11,13,.9);font:500 12.5px/1.5 var(--mono);cursor:pointer;transition:border-color .15s}
+.cmd{display:flex;align-items:center;gap:14px;margin-top:28px;max-width:830px;padding:16px 18px;border:1px solid var(--line2);border-radius:2px;background:rgba(6,11,13,.9);font:500 12.5px/1.5 var(--mono);cursor:pointer;transition:border-color .15s}
 .cmd:hover{border-color:var(--brass)}
 .cmd code{flex:1;overflow-x:auto;white-space:nowrap;font:inherit;color:var(--ivory)}
 .cmd code i{font-style:normal;color:var(--brass)}
@@ -235,7 +235,7 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
 
 <section class="get rv" id="get">
   <h2>Run it on <em>your inbox.</em></h2>
-  <div class="cmd" id="cmd" role="button" tabindex="0"><code><i>$</i> go install github.com/DCchoudhury15/reprobot/cmd/reprobot@latest</code><span id="cmdS">copy</span></div>
+  <div class="cmd" id="cmd" role="button" tabindex="0"><code><i>$</i> CGO_ENABLED=0 go install github.com/DCchoudhury15/reprobot/cmd/reprobot@latest</code><span id="cmdS">copy</span></div>
   <div class="row"><a class="btn go" href="https://github.com/DCchoudhury15/reprobot">Get it on GitHub</a><a class="btn" href="https://github.com/DCchoudhury15/reprobot/blob/main/docs/DESIGN.md">How it works</a><span class="mono">Go 1.26 · git · Docker · Apache 2.0</span></div>
 </section>
 </main>
@@ -769,7 +769,7 @@ h2{font:400 clamp(40px,5.4vw,76px)/.95 var(--serif);letter-spacing:-.015em}
 
   /* ================= misc ================= */
   function copy() {
-    var s = $("#cmdS"), text = "go install github.com/DCchoudhury15/reprobot/cmd/reprobot@latest";
+    var s = $("#cmdS"), text = "CGO_ENABLED=0 go install github.com/DCchoudhury15/reprobot/cmd/reprobot@latest";
     (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () { s.textContent = "copied"; }, function () { s.textContent = "select it"; });
     setTimeout(function () { s.textContent = "copy"; }, 1400);
   }

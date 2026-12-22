@@ -157,15 +157,25 @@ Full results: [libxml2](eval/libxml2/RESULTS.md), [jq](eval/jq/RESULTS.md), [cur
 
 ## Quick start
 
-Needs Go 1.26, git and Docker.
+Needs Linux on amd64, git and Docker. This gets the latest release and checks
+a real report, a heap overflow in jq (CVE-2023-50246). The first run also
+pulls the build image (gcc) and builds jq:
+
+```sh
+git clone https://github.com/DCchoudhury15/reprobot && cd reprobot
+curl -fsSL https://github.com/DCchoudhury15/reprobot/releases/latest/download/reprobot_linux_amd64.tar.gz | tar -xz reprobot
+./reprobot run --project eval/jq/project.yaml eval/jq/cve-2023-50246/repro.yaml
+```
+
+The program is one file and works from any directory, so put it on your
+`PATH`. You can also build it with Go 1.26:
 
 ```sh
 CGO_ENABLED=0 go install github.com/DCchoudhury15/reprobot/cmd/reprobot@latest
-reprobot run --project project.yaml path/to/repro.yaml
 ```
 
-`CGO_ENABLED=0` gives a static binary. It is also the crash check inside
-every run container, so it works from any directory.
+`CGO_ENABLED=0` is needed: the program is also the crash check inside every
+run container, and only a static binary runs in any image.
 
 No `project.yaml` yet? `reprobot init` writes one. It picks the build
 (autotools, a configure script, CMake, Meson or a Makefile), writes ASan and
@@ -185,10 +195,10 @@ project's CVE in 3 of 3 runs and gave `FIXED` on the fix commit. Check the
 file before you use it: the outputs should be only the programs reproducers
 run.
 
-Try it on `testdata/fixtures/tinyparse`. Exit codes: `0` reproduced as
-claimed, `1` any other verdict, `2` usage error, `3` infrastructure error.
-Add `--json` for the full result. Builds are kept in the cache;
-`reprobot cache prune` removes the ones no check has used for 30 days.
+Exit codes of `run`: `0` reproduced as claimed, `1` any other verdict, `2`
+usage error, `3` infrastructure error. Add `--json` for the full result.
+Builds are kept in the cache; `reprobot cache prune` removes the ones no
+check has used for 30 days.
 
 **Check a fix.** Add `--fix COMMIT` to run the same report again on the
 commit that claims to fix it:

@@ -1,0 +1,108 @@
+# Runs when a version tag like v0.1.0 is pushed. See RELEASING.md.
+#
+# 1. check    the tag is a version and CHANGELOG.md has notes for it
+# 2. ci       all checks from ci.yml
+# 3. binary   a static binary for linux/amd64, tried on a real CVE
+# 4. release  a GitHub release with the binary and the notes
+# 5. install  go install from the public Go proxy, like a user would
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Ready to release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/release-notes.sh "$GITHUB_REF_NAME"
+
+  ci:
+    name: Tests
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  binary:
+    name: Binary
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # The crash check reads registers for amd64 only, so there is one
+      # binary. Its name has no version, so the "latest" link never changes.
+      - name: Build
+        run: |
+          mkdir -p dist/files
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags="-s -w -X main.version=${GITHUB_REF_NAME#v}" -o dist/files/reprobot ./cmd/reprobot
+          cp LICENSE dist/files/
+          tar -C dist/files -czf dist/reprobot_linux_amd64.tar.gz reprobot LICENSE
+          rm -r dist/files
+          (cd dist && sha256sum reprobot_linux_amd64.tar.gz | tee checksums.txt)
+      - name: Try it on a real CVE, away from the source
+        working-directory: ${{ runner.temp }}
+        run: |
+          tar -xzf "$GITHUB_WORKSPACE/dist/reprobot_linux_amd64.tar.gz"
+          test "$(./reprobot version)" = "reprobot ${GITHUB_REF_NAME#v}"
+          ./reprobot run --project "$GITHUB_WORKSPACE/eval/jq/project.yaml" \
+            "$GITHUB_WORKSPACE/eval/jq/cve-2023-50246/repro.yaml"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [ci, binary]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release-notes.sh "$GITHUB_REF_NAME" > notes.md
+          flags=()
+          case "$GITHUB_REF_NAME" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "reprobot $GITHUB_REF_NAME" \
+            --notes-file notes.md \
+            "${flags[@]}"
+
+  install:
+    name: Install from the Go proxy
+    needs: [ci, binary]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: go install, and the same CVE
+        working-directory: ${{ runner.temp }}
+        run: |
+          CGO_ENABLED=0 go install "github.com/DCchoudhury15/reprobot/cmd/reprobot@$GITHUB_REF_NAME"
+          reprobot="$(go env GOPATH)/bin/reprobot"
+          test "$("$reprobot" version)" = "reprobot ${GITHUB_REF_NAME#v}"
+          "$reprobot" run --project "$GITHUB_WORKSPACE/eval/jq/project.yaml" \
+            "$GITHUB_WORKSPACE/eval/jq/cve-2023-50246/repro.yaml"
