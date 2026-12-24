@@ -79,6 +79,9 @@ func TestDiscoverFindsTheNewPrograms(t *testing.T) {
 		copyTo(t, self, filepath.Join(src, "notexec"), 0o644)       // program without x bit
 		copyTo(t, "/dev/null", filepath.Join(src, "run.sh"), 0o755) // empty "script"
 		copyTo(t, self, filepath.Join(src, "tinyparse.c"), 0o755)   // a file the repo already had
+		// What CMake and Meson build to try the compiler.
+		copyTo(t, pie, filepath.Join(src, "build", "CMakeFiles", "3.31.6", "CompilerIdC", "a.out"), 0o755)
+		copyTo(t, pie, filepath.Join(src, "build", "meson-private", "sanitycheckc.exe"), 0o755)
 		return sandbox.Outcome{}, nil
 	}
 	p := tinyparseProject(t, f.RepoDir)

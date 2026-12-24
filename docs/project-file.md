@@ -69,8 +69,7 @@ limits:
 ## 3. Check three things
 
 1. **The programs in `outputs`.** Keep only the programs that people report bugs in. A report can run
-   everything on this list. With CMake, `init` also finds one or two small programs that CMake makes
-   for itself. Their path has `CMakeFiles` in it. Delete them from the list.
+   everything on this list.
 2. **The build command.** Turn on the parts of your project that you want to get reports about. Turn off
    the parts that need something from the network.
 3. **The limits.** Give the build enough time and memory. Two CPUs and 2 GB are the defaults.

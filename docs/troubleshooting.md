@@ -36,8 +36,16 @@ reasons.
 
 ### BUILD_FAILED, but the log looks fine
 
-A program in `outputs` was not there after the build. The result does not say this yet. Check the spelling and the path.
-The path starts at the root folder of the code, like `src/curl`.
+Read the end of the `reason`. Since version 0.2.0 it names a program from `outputs` that was not there after the build:
+
+```text
+profile "asan" did not build at 9ec86b0: output tinyparse2 was not built
+```
+
+Check the spelling and the path. The path starts at the root folder of the code, like `src/curl`.
+
+The reason also says when the build took too long (`timed out`) or needed too much memory (`out of memory`). Then
+raise `build_timeout_seconds` or `memory_mb` in the [project file](reference/project-yaml.md).
 
 ### The build works for me, but not in reprobot
 

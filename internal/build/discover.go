@@ -62,12 +62,23 @@ func (b *Builder) Discover(ctx context.Context, p *spec.Project, profileName, sh
 		return nil, logTail, err
 	}
 	for rel := range after {
-		if !before[rel] && isProgram(filepath.Join(srcDir, rel)) {
+		if !before[rel] && !isProbe(rel) && isProgram(filepath.Join(srcDir, rel)) {
 			programs = append(programs, filepath.ToSlash(rel))
 		}
 	}
 	sort.Strings(programs)
 	return programs, logTail, nil
+}
+
+// isProbe reports whether rel is in a folder where CMake or Meson keeps the
+// small programs it builds to try the compiler. They are not the project's.
+func isProbe(rel string) bool {
+	for _, dir := range strings.Split(filepath.ToSlash(rel), "/") {
+		if dir == "CMakeFiles" || dir == "meson-private" {
+			return true
+		}
+	}
+	return false
 }
 
 // listFiles returns the regular files under dir, relative to it.

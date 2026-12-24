@@ -605,6 +605,8 @@ func TestRunStopsEarly(t *testing.T) {
 			`commit "v1.0" does not exist in the project repo`, "resolve"},
 		{"build fails", func(f *fake) { f.buildErr = fmt.Errorf("make: %w", build.ErrBuildFailed) }, result.BuildFailed,
 			`profile "asan" did not build at 0123456`, "build"},
+		{"an output is missing", func(f *fake) { f.buildErr = fmt.Errorf("%w: output tinyparse was not built", build.ErrBuildFailed) }, result.BuildFailed,
+			`profile "asan" did not build at 0123456: output tinyparse was not built`, "build"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -268,7 +268,12 @@ func run(ctx context.Context, o Options, d deps) (*result.Result, error) {
 	res.BuildRebuiltFrom = out.RebuiltFrom
 	if errors.Is(err, build.ErrBuildFailed) {
 		res.BuildLogTail = out.LogTail
-		return done(result.BuildFailed, fmt.Sprintf("profile %q did not build at %s", repro.Profile, short(sha)))
+		reason := fmt.Sprintf("profile %q did not build at %s", repro.Profile, short(sha))
+		// The log does not show a timeout or a missing output, so say it.
+		if _, why, ok := strings.Cut(err.Error(), build.ErrBuildFailed.Error()+": "); ok {
+			reason += ": " + why
+		}
+		return done(result.BuildFailed, reason)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("runner: build: %w", err)
