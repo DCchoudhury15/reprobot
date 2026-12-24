@@ -13,7 +13,8 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#tested-on-real-cves">Real CVEs</a> ·
-  <a href="docs/SERVICE.md">Run it as a service</a> ·
+  <a href="https://dcchoudhury15.github.io/reprobot/">Documentation</a> ·
+  <a href="https://dcchoudhury15.github.io/reprobot/service/">Run it as a service</a> ·
   <a href="docs/DESIGN.md">Design</a>
 </p>
 
@@ -222,7 +223,7 @@ and there `rebuild` helps: the fix builds from the report commit's tree
 no usable answer, for example the report did not reproduce or the fix did
 not build. The exit code is `0` only for `FIXED`. With `--sign-key` the
 whole fix check is signed. The service does the same when a report is sent
-with a `fix_commit` field (see [docs/SERVICE.md](docs/SERVICE.md)).
+with a `fix_commit` field (see [Send a report over HTTP](https://dcchoudhury15.github.io/reprobot/send-a-report/)).
 
 **Find the commit that added the bug.** Add `--bisect GOOD`, where GOOD is
 an older commit on the main line that does not have the bug:
@@ -269,7 +270,7 @@ same with a `good_commit` field.
 - ✍️ **Signing.** Workers can sign every result, and the API serves the public key.
 - 🐙 **GitHub App.** Private vulnerability reports on GitHub are checked, and the verdict is posted back as a comment on the advisory.
 
-Setup and API: [docs/SERVICE.md](docs/SERVICE.md).
+Setup: [Set up the service](https://dcchoudhury15.github.io/reprobot/service/). All requests: [HTTP API](https://dcchoudhury15.github.io/reprobot/reference/api/).
 
 ## Signed results
 
@@ -286,7 +287,7 @@ reprobot verify --key keys/signing.pub result.json
 It is a standard [DSSE](https://github.com/secure-systems-lab/dsse) envelope
 signed with Ed25519, so other DSSE tools can check it too. In the service,
 `reprobot signer` can hold the key on a machine that runs no reports, so a
-sandbox escape cannot reach it (see [docs/SERVICE.md](docs/SERVICE.md)).
+sandbox escape cannot reach it (see [Keep it running](https://dcchoudhury15.github.io/reprobot/operations/)).
 
 ## Status
 
