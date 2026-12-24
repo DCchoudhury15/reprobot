@@ -82,4 +82,4 @@ Short explanations of the words on these pages.
 :   The small program that checks from outside if a [crash is real](../fake-crashes.md).
 
 **Worker**
-:   The part of the service that builds and runs. See [Set up the service](../service.md).
+:   The part of the service that builds and runs. See [Set up the service](../service/index.md).

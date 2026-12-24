@@ -1,6 +1,6 @@
 # Keep it running
 
-This page is for the person who takes care of the [service](service.md).
+This page is for the person who takes care of the [service](service/index.md).
 
 ## When something goes wrong
 

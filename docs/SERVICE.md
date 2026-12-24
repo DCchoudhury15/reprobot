@@ -4,7 +4,7 @@ The guide for the service is now split into short pages:
 
 | You want to | Read |
 |---|---|
-| Set it up | [Set up the service](service.md) |
+| Set it up | [Set up the service](service/index.md) |
 | Decide who can read what | [Tokens and who sees what](tokens.md) |
 | Send a report with curl | [Send a report over HTTP](send-a-report.md) |
 | Take private reports from GitHub | [Take reports from GitHub](github-app.md) |

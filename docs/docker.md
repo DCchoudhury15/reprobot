@@ -1,6 +1,6 @@
 # Set up the service with Docker
 
-This is the fastest way to get the [service](service.md). It starts the database, the server and a worker on one
+This is the fastest way to get the [service](service/index.md). It starts the database, the server and a worker on one
 computer. You need Linux on amd64, git, and Docker with the compose plugin. You do not have to install reprobot.
 
 ## 1. Start it

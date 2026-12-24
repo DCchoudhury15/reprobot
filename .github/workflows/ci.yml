@@ -21,6 +21,14 @@ jobs:
           go-version-file: go.mod
       - name: Formatting
         run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+      # Go refuses a module with two names that differ only in capital
+      # letters: "go install" fails then, and only after the release.
+      - name: No two names that differ only in capital letters
+        run: |
+          same=$(git ls-files |
+                 awk -F/ '{p = ""; for (i = 1; i <= NF; i++) {p = p (i > 1 ? "/" : "") $i; print p}}' |
+                 sort -u | tr 'A-Z' 'a-z' | sort | uniq -d)
+          if [ -n "$same" ]; then echo "$same"; exit 1; fi
       - name: Vet
         run: |
           go vet ./...

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-12-24
+
+- `go install` works again. It fails with 0.2.0, because two files of the
+  documentation had names that differ only in capital letters, and Go refuses
+  that. The program is the same as in 0.2.0.
+- CI now looks for such names.
+
 ## 0.2.0 - 2026-12-24
 
 Security:

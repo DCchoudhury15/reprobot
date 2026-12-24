@@ -66,7 +66,7 @@ container starts, reprobot waits until its limits fit into what is free.
 It counts all CPUs of the computer, and all its memory minus one tenth. At least 1 GB always stays free.
 
 One `reprobot` program counts only its own containers. If you start several at once, they do not know about
-each other. For many reports, use [the service](service.md) with one worker.
+each other. For many reports, use [the service](service/index.md) with one worker.
 
 ## Clean up old builds
 

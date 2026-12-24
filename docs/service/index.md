@@ -18,9 +18,9 @@ flowchart LR
 | PostgreSQL | Keeps the queue, the reports and the results. |
 | `reprobot worker` | Takes the next report from the queue, builds, runs, and saves the result. |
 
-The fastest way is [with Docker](docker.md). It starts all three with a few commands.
+The fastest way is [with Docker](../docker.md). It starts all three with a few commands.
 
-This page shows how to do each step yourself, on one computer. You need [reprobot installed](install.md).
+This page shows how to do each step yourself, on one computer. You need [reprobot installed](../install.md).
 
 ## 1. Start a database
 
@@ -43,7 +43,7 @@ mkdir -p ~/reprobot-service/projects ~/reprobot-service/data
 cd ~/reprobot-service
 ```
 
-Put one [project file](project-file.md) for each project into `projects`. The file name must be the project id,
+Put one [project file](../project-file.md) for each project into `projects`. The file name must be the project id,
 for example `projects/jq.yaml`. To try it with jq:
 
 ```sh
@@ -60,7 +60,7 @@ reprobot token alice >> tokens
 ```
 
 This prints the token once. Copy it now. The file `tokens` holds only a hash of it, so you cannot read the
-token from there later. [Tokens and who sees what](tokens.md) explains the rest.
+token from there later. [Tokens and who sees what](../tokens.md) explains the rest.
 
 ## 4. Start the server
 
@@ -87,7 +87,7 @@ The worker must see the same `data` and `projects` folders as the server.
 
 ## 6. Send a report
 
-In a third terminal, get the [example report](../eval/jq/cve-2023-50246/repro.yaml):
+In a third terminal, get the [example report](../../eval/jq/cve-2023-50246/repro.yaml):
 
 ```sh
 E=https://raw.githubusercontent.com/DCchoudhury15/reprobot/main/eval/jq/cve-2023-50246
@@ -113,7 +113,7 @@ password, type the token. The user name can be anything.
 - **Always use `--tokens`.** Security reports are secret until the bug is fixed. Without tokens, `serve`
   refuses every address except your own computer.
 - **Think about where the worker runs.** It runs code from strangers in containers. Give it its own machine if
-  you can, with nothing else important on it. [How each run is sealed off](sandbox.md) says what protects you
+  you can, with nothing else important on it. [How each run is sealed off](../sandbox.md) says what protects you
   and what does not.
 
-Then read [Keep it running](operations.md).
+Then read [Keep it running](../operations.md).

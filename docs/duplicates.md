@@ -39,7 +39,7 @@ signature: 37277a99860961d5
 
 With `--json` you also get the crash line, in the fields `site` and `site_text`.
 
-**In the [service](service.md),** you do not have to compare anything. Every report shows a list of its
+**In the [service](service/index.md),** you do not have to compare anything. Every report shows a list of its
 duplicates and a list called "Same stack, different line". Each list has up to 100 reports. A reporter sees
 only their own reports there, so nobody learns what others found.
 

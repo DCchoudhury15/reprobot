@@ -8,7 +8,7 @@ as a comment.
     This part is tested with example messages from GitHub's documentation and with a stand-in for GitHub. It has
     not run with a real GitHub App yet.
 
-You need a running [service](service.md) that GitHub can reach over HTTPS.
+You need a running [service](service/index.md) that GitHub can reach over HTTPS.
 
 ## How it works
 

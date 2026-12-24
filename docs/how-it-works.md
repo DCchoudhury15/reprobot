@@ -57,7 +57,7 @@ There are two ways to use reprobot:
 
 - **`reprobot run`** checks one report on your computer. You need nothing else.
 - **`reprobot serve`** and **`reprobot worker`** take reports over HTTP, keep them in a database and check
-  them in the background. See [Set up the service](service.md).
+  them in the background. See [Set up the service](service/index.md).
 
 Both check a report in the same way.
 

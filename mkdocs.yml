@@ -127,7 +127,7 @@ nav:
       - Prove a result to others: signed-results.md
   - Run it as a service:
       - Set it up with Docker: docker.md
-      - Set it up by hand: service.md
+      - Set it up by hand: service/index.md
       - Tokens and who sees what: tokens.md
       - Send a report over HTTP: send-a-report.md
       - Take reports from GitHub: github-app.md
