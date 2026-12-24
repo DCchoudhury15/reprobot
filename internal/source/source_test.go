@@ -597,3 +597,69 @@ func TestFirstParentPath(t *testing.T) {
 		t.Errorf("short id: err = %v, want a plain error", err)
 	}
 }
+
+// stuckGit puts a git first in PATH that hangs on one command and is the
+// real git for every other one.
+func stuckGit(t *testing.T, command string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = " + command + " ] && exec sleep 60; done\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// When the time runs out while git works, git gets killed. The error must
+// say that the time ran out: "signal: killed" reads like a crash or like
+// too little memory.
+func TestTimeLimitDuringGit(t *testing.T) {
+	f := testutil.NewTinyparseRepo(t)
+	cache := t.TempDir()
+	mirror, _, err := Resolve(context.Background(), cache, f.RepoDir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := t.TempDir()
+	if err := Export(context.Background(), mirror, f.Vuln, tree); err != nil {
+		t.Fatal(err)
+	}
+	empty := t.TempDir()
+	for _, tc := range []struct {
+		name, command string
+		call          func(context.Context) error
+	}{
+		{"clone", "clone", func(ctx context.Context) error {
+			_, _, err := Resolve(ctx, empty, f.RepoDir, "HEAD")
+			return err
+		}},
+		{"fetch", "fetch", func(ctx context.Context) error {
+			_, _, err := Resolve(ctx, cache, f.RepoDir, "HEAD")
+			return err
+		}},
+		{"export", "archive", func(ctx context.Context) error {
+			return Export(ctx, mirror, f.Vuln, filepath.Join(empty, "export"))
+		}},
+		{"update", "archive", func(ctx context.Context) error {
+			return Update(ctx, mirror, f.Vuln, f.Fix, tree)
+		}},
+		{"path", "merge-base", func(ctx context.Context) error {
+			_, err := FirstParentPath(ctx, mirror, f.Vuln, f.Fix)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stuckGit(t, tc.command)
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			err := tc.call(ctx)
+			if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "killed") {
+				t.Errorf("error = %v, want the deadline error", err)
+			}
+		})
+	}
+}

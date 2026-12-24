@@ -26,6 +26,8 @@ Better:
   the name of the program that is missing after the build.
 - `reprobot init` no longer lists the small test programs that CMake and Meson
   make for themselves.
+- When the time runs out while git works, the error now says so. Before, it
+  said `signal: killed`.
 
 ## 0.1.0 - 2026-12-22
 

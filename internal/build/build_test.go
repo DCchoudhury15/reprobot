@@ -378,10 +378,18 @@ func TestBuildWaitsForTheBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := b.Build(ctx, p, "asan", sha, mirror); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrBuildFailed) {
-		t.Fatalf("build with a full budget = %v, want the deadline error", err)
+	go func() {
+		// The checkout comes first and takes as long as it takes. Give up
+		// only once the build stands in the budget's queue.
+		for bud.Waiting() == 0 && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	if _, err := b.Build(ctx, p, "asan", sha, mirror); !errors.Is(err, context.Canceled) || errors.Is(err, ErrBuildFailed) {
+		t.Fatalf("build with a full budget = %v, want it to wait and then give up", err)
 	}
 	if runs.Load() != 0 {
 		t.Fatal("the build ran while the budget was full")

@@ -219,10 +219,10 @@ func Export(ctx context.Context, mirrorDir, sha, dest string) error {
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	gitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", "-C", mirrorDir, "archive", "--format=tar", sha)
+	cmd := exec.CommandContext(gitCtx, "git", "-C", mirrorDir, "archive", "--format=tar", sha)
 	cmd.Env = gitEnv()
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = 5 * time.Second
@@ -238,6 +238,9 @@ func Export(ctx context.Context, mirrorDir, sha, dest string) error {
 		cancel()
 	}
 	werr := cmd.Wait()
+	if ctx.Err() != nil && (xerr != nil || werr != nil) {
+		return fmt.Errorf("export %s: %w", sha, ctx.Err())
+	}
 	if xerr != nil {
 		return fmt.Errorf("export %s: %w", sha, xerr)
 	}
@@ -360,7 +363,9 @@ func gitEnv() []string {
 	return append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 }
 
-// git runs one git command and returns its stdout.
+// git runs one git command and returns its stdout. When ctx ends first, the
+// error is ctx's own: git was killed then, and "signal: killed" reads like a
+// crash.
 func git(ctx context.Context, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", args...)
@@ -369,6 +374,9 @@ func git(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
@@ -427,8 +435,11 @@ func FirstParentPath(ctx context.Context, mirrorDir, good, bad string) ([]string
 	cmd.Env = gitEnv()
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("source: merge-base: %w", ctx.Err())
+		}
 		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 1 && ctx.Err() == nil {
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
 			return nil, fmt.Errorf("%w: %s is not an ancestor of %s", ErrBadRange, good[:12], bad[:12])
 		}
 		return nil, fmt.Errorf("source: merge-base: %w", err)

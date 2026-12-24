@@ -125,11 +125,11 @@ func Update(ctx context.Context, mirrorDir, from, to, dest string) error {
 // archiveInto streams `git archive sha [paths]` and writes the entries in
 // want through root, deleting each from want once it is written.
 func archiveInto(ctx context.Context, mirrorDir, sha string, paths []string, root *os.Root, dest string, want map[string]bool) error {
-	ctx, cancel := context.WithCancel(ctx)
+	gitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	args := append([]string{"-C", mirrorDir, "archive", "--format=tar", sha, "--"}, paths...)
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(gitCtx, "git", args...)
 	// Paths are file names, not patterns.
 	cmd.Env = append(gitEnv(), "GIT_LITERAL_PATHSPECS=1")
 	cmd.Stderr = &stderr
@@ -146,6 +146,9 @@ func archiveInto(ctx context.Context, mirrorDir, sha string, paths []string, roo
 		cancel()
 	}
 	werr := cmd.Wait()
+	if ctx.Err() != nil && (xerr != nil || werr != nil) {
+		return fmt.Errorf("git archive: %w", ctx.Err())
+	}
 	if xerr != nil {
 		return xerr
 	}
