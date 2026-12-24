@@ -1,0 +1,149 @@
+# Documentation site for reprobot.
+#
+#   pip install -r docs/requirements.txt
+#   mkdocs serve                  # http://127.0.0.1:8000
+#   mkdocs build --strict         # what CI runs
+
+site_name: reprobot
+site_description: >-
+  Check security reports about C and C++ projects by running them: build the
+  exact commit, run the proof of concept sealed off, and see if it crashes.
+site_url: https://dcchoudhury15.github.io/reprobot/
+repo_url: https://github.com/DCchoudhury15/reprobot
+repo_name: DCchoudhury15/reprobot
+edit_uri: edit/main/docs/
+copyright: Apache-2.0
+
+docs_dir: docs
+# Not the default "site": that folder is the landing page.
+site_dir: build/docs-site
+# Parts of the build itself, and files that are only read on GitHub.
+exclude_docs: |
+  _hooks/
+  _includes/
+  requirements.txt
+  DESIGN.md
+  SERVICE.md
+  img/
+
+hooks:
+  - docs/_hooks/repo_links.py
+
+theme:
+  name: material
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
+  font:
+    text: Albert Sans
+    code: Fragment Mono
+  palette:
+    # Dark first: it is the default for every visitor.
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+  features:
+    - navigation.top
+    - navigation.footer
+    - navigation.instant
+    - navigation.instant.progress
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tooltips
+    - content.tabs.link
+    - toc.follow
+  icon:
+    repo: fontawesome/brands/github
+
+extra_css:
+  - stylesheets/extra.css
+
+plugins:
+  - search
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      title: On this page
+      permalink: true
+      toc_depth: 2
+  - pymdownx.details
+  - pymdownx.highlight:
+      pygments_lang_class: true
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+      # Hover help for short terms (ASan, CVE, ...) on every page.
+      auto_append: ["docs/_includes/terms.md"]
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+nav:
+  - Start here:
+      - What is reprobot?: index.md
+      - Check your first report: quickstart.md
+      - How it works: how-it-works.md
+  - Set up your project:
+      - Install: install.md
+      - Write the project file: project-file.md
+      - Choose a sanitizer: sanitizers.md
+      - Make builds faster: faster-builds.md
+  - Write a report:
+      - Write a repro.yaml: write-a-report.md
+      - Bugs that need a server: network-bugs.md
+  - Read the result:
+      - What each verdict means: verdicts.md
+      - Is it a duplicate?: duplicates.md
+      - Does the fix work?: check-a-fix.md
+      - Which commit added the bug?: bisect.md
+      - Prove a result to others: signed-results.md
+  - Run it as a service:
+      - Set up the service: service.md
+      - Tokens and who sees what: tokens.md
+      - Send a report over HTTP: send-a-report.md
+      - Take reports from GitHub: github-app.md
+      - Keep it running: operations.md
+  - Can you trust it?:
+      - Why a report cannot fake a crash: fake-crashes.md
+      - How each run is sealed off: sandbox.md
+      - What it cannot do: limits.md
+      - Tested on real bugs: results.md
+  - Look something up:
+      - Commands: reference/cli.md
+      - repro.yaml fields: reference/repro-yaml.md
+      - project.yaml fields: reference/project-yaml.md
+      - Result fields: reference/result.md
+      - HTTP API: reference/api.md
+      - Common problems: troubleshooting.md
+      - Word list: reference/glossary.md
+  - About the project:
+      - Changelog: changelog.md
+      - Making a release: releasing.md

@@ -5,3 +5,5 @@ bin/
 .claude/
 site/.vercel/
 signing.key
+/build/
+__pycache__/
