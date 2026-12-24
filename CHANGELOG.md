@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+Security:
+
+- Built with Go 1.26.12 and current packages. The 0.1.0 program has 31 known
+  problems in Go and in packages it uses. This one has none. Please update.
+- A check looks for known problems every Monday.
+- [SECURITY.md](https://github.com/DCchoudhury15/reprobot/blob/main/SECURITY.md)
+  says how to report a problem in reprobot itself.
+
+New:
+
+- **The service with Docker.** `deploy/setup.sh` and `docker compose up -d`
+  start the database, the server and a worker on one machine. The setup makes
+  a signing key and a first token.
+- **A Docker image,** `ghcr.io/dcchoudhury15/reprobot`. It does not run as
+  root, and it has everything that `serve`, `worker` and `signer` need.
+- reprobot can pull public images on its own. Before, a machine without the
+  `docker` command had to have every image already.
+
+Better:
+
+- `BUILD_FAILED` now says why: the exit code, a timeout, too little memory, or
+  the name of the program that is missing after the build.
+- `reprobot init` no longer lists the small test programs that CMake and Meson
+  make for themselves.
+
 ## 0.1.0 - 2026-12-22
 
 First release.

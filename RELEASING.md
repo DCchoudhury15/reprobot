@@ -6,8 +6,10 @@ A release is one Git tag, `vX.Y.Z`. Pushing it starts
 1. checks that the tag is a version and that `CHANGELOG.md` has notes for it,
 2. runs every CI check,
 3. builds the static binary for linux/amd64 and runs a real CVE with it,
-4. creates the GitHub release with the binary, `checksums.txt` and the notes,
-5. installs that version with `go install` from the public Go proxy, the way a
+4. pushes the Docker image `ghcr.io/dcchoudhury15/reprobot:X.Y.Z` (and
+   `:latest`),
+5. creates the GitHub release with the binary, `checksums.txt` and the notes,
+6. installs that version with `go install` from the public Go proxy, the way a
    user would, and runs the same CVE again.
 
 Nothing is published unless steps 1 to 3 pass.
@@ -33,6 +35,10 @@ Nothing is published unless steps 1 to 3 pass.
    ```
 
 5. Watch the run on the Actions tab, or with `gh run watch`.
+
+6. After the **first** release with an image only: a new package can start out
+   private. Open its page (your GitHub profile, then Packages, then
+   `reprobot`), and set the visibility to public under Package settings.
 
 A tag like `v0.2.0-rc.1` makes a pre-release. It needs a section too.
 

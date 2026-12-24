@@ -71,7 +71,7 @@ The report is right. This is a real bug in jq, CVE-2023-50246.
     |---|---|
     | A maintainer who gets reports | [Write the project file](project-file.md) |
     | A reporter who found a bug | [Write a repro.yaml](write-a-report.md) |
-    | A team that wants to check many reports | [Set up the service](service.md) |
+    | A team that wants to check many reports | [Set up the service](docker.md) |
 
 ## What you need
 

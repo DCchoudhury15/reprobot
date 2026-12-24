@@ -1,0 +1,89 @@
+# The reprobot service on one machine: Postgres, the API and a worker.
+#
+#   ./setup.sh              once: makes the settings, a key and a token
+#   docker compose up -d
+#
+# The worker runs programs that strangers send. It puts them in locked-down
+# containers, but it needs the Docker socket for that, and whoever has the
+# socket is root on the machine. So give reprobot a machine of its own.
+name: reprobot
+
+x-reprobot: &reprobot
+  image: ghcr.io/dcchoudhury15/reprobot:${REPROBOT_VERSION:-latest}
+  build: ..
+  # The owner of the data folder. Projects are built as this user, too.
+  user: "${REPROBOT_UID:?run ./setup.sh first}:${REPROBOT_GID}"
+  environment:
+    PGPASSWORD: ${POSTGRES_PASSWORD}
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: reprobot
+      POSTGRES_DB: reprobot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "reprobot", "-d", "reprobot"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  serve:
+    <<: *reprobot
+    command:
+      - serve
+      - --db=postgres://reprobot@db/reprobot
+      - --data=${REPROBOT_DATA}
+      - --projects=/etc/reprobot/projects
+      - --tokens=/etc/reprobot/tokens
+      - --sign-pub=/etc/reprobot/signing.pub
+      - --addr=0.0.0.0:8080
+    ports:
+      # Only this machine can reach it. Put a proxy with TLS in front for
+      # others, so that no token is sent in clear text.
+      - "${REPROBOT_LISTEN:-127.0.0.1:8080}:8080"
+    volumes:
+      - ${REPROBOT_DATA}:${REPROBOT_DATA}
+      - ./etc/projects:/etc/reprobot/projects:ro
+      - ./etc/tokens:/etc/reprobot/tokens:ro
+      - ./etc/signing.pub:/etc/reprobot/signing.pub:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    stop_grace_period: 40s
+
+  worker:
+    <<: *reprobot
+    command:
+      - worker
+      - --db=postgres://reprobot@db/reprobot
+      - --data=${REPROBOT_DATA}
+      - --projects=/etc/reprobot/projects
+      - --sign-key=/etc/reprobot/signing.key
+    group_add: ["${DOCKER_GID}"] # may use the Docker socket
+    volumes:
+      # The sandboxes are containers next to this one, not inside it. Docker
+      # looks for their folders on the machine, so the data folder needs the
+      # same path in here as out there.
+      - ${REPROBOT_DATA}:${REPROBOT_DATA}
+      - ./etc/projects:/etc/reprobot/projects:ro
+      - ./etc/signing.key:/etc/reprobot/signing.key:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    stop_grace_period: 40s
+
+volumes:
+  db:

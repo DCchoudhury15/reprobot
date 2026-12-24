@@ -518,12 +518,25 @@ func ensureImage(ctx context.Context, image string) (imageInfo, error) {
 	}
 	info, err := inspectImage(ctx, image)
 	if err != nil {
-		if _, perr := docker(ctx, "pull", "--quiet", image); perr != nil {
+		if perr := pullImage(ctx, image); perr != nil {
 			return info, fmt.Errorf("image %s: %v; pull: %w", image, err, perr)
 		}
 		return inspectImage(ctx, image)
 	}
 	return info, nil
+}
+
+// pullImage fetches an image with the docker command, which has the logins
+// for private registries. Where it is not installed, as in reprobot's own
+// image, the daemon is asked directly. That works for every public image.
+func pullImage(ctx context.Context, image string) error {
+	if _, err := exec.LookPath("docker"); err != nil {
+		if e := engineFor(); e != nil {
+			return e.pull(ctx, image)
+		}
+	}
+	_, err := docker(ctx, "pull", "--quiet", image)
+	return err
 }
 
 // imageRef is what an image reference may hold: a name, a tag and a digest.

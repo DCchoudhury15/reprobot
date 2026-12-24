@@ -2,6 +2,8 @@
 
 reprobot is one file. It has no other parts to install.
 
+Do you only want to run the service? Then you can skip this page and [set it up with Docker](docker.md).
+
 ## What you need
 
 | What | Why |

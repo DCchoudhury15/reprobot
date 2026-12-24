@@ -1,0 +1,7 @@
+# Only what the build needs.
+*
+!cmd
+!internal
+!go.mod
+!go.sum
+!LICENSE

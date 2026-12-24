@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -111,6 +110,16 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("docker API: %d %s", e.Status, e.Message)
 }
 
+// newAPIError reads the message from an error answer's body.
+func newAPIError(status int, body []byte) *apiError {
+	var m struct{ Message string }
+	_ = json.Unmarshal(body, &m)
+	if m.Message == "" {
+		m.Message = strings.TrimSpace(string(body))
+	}
+	return &apiError{Status: status, Message: m.Message}
+}
+
 func isStatus(err error, status int) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.Status == status
@@ -144,12 +153,7 @@ func (e *engine) do(ctx context.Context, method, path string, body, out any) (in
 		return resp.StatusCode, err
 	}
 	if resp.StatusCode >= 400 {
-		var m struct{ Message string }
-		_ = json.Unmarshal(b, &m)
-		if m.Message == "" {
-			m.Message = strings.TrimSpace(string(b))
-		}
-		return resp.StatusCode, &apiError{Status: resp.StatusCode, Message: m.Message}
+		return resp.StatusCode, newAPIError(resp.StatusCode, b)
 	}
 	if out != nil && len(b) > 0 {
 		if err := json.Unmarshal(b, out); err != nil {
@@ -389,12 +393,49 @@ func (e *engine) create(ctx context.Context, name string, cfg containerConfig) e
 	if !isStatus(err, http.StatusNotFound) {
 		return err
 	}
-	pull := exec.CommandContext(ctx, "docker", "pull", "--quiet", cfg.Image)
-	if out, perr := pull.CombinedOutput(); perr != nil {
-		return fmt.Errorf("%v; pull: %v: %s", err, perr, strings.TrimSpace(string(out)))
+	if perr := pullImage(ctx, cfg.Image); perr != nil {
+		return fmt.Errorf("%v; pull: %w", err, perr)
 	}
 	_, err = e.do(ctx, http.MethodPost, path, cfg, nil)
 	return err
+}
+
+// pull fetches a public image. The daemon answers with a stream of progress
+// messages. It has to be read to its end: closing it early stops the pull,
+// and a pull that fails after it began says so only in there.
+func (e *engine) pull(ctx context.Context, image string) error {
+	if !validRef(image) {
+		return fmt.Errorf("sandbox: bad image %q", image)
+	}
+	// Without a tag or digest, the API pulls every tag there is.
+	if !strings.Contains(image, "@") && strings.LastIndex(image, ":") <= strings.LastIndex(image, "/") {
+		image += ":latest"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?fromImage="+url.QueryEscape(image), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := e.c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return newAPIError(resp.StatusCode, b)
+	}
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var m struct{ Error string }
+		switch err := dec.Decode(&m); {
+		case err == io.EOF:
+			return nil
+		case err != nil:
+			return fmt.Errorf("docker API: pull %s: %w", image, err)
+		case m.Error != "":
+			return errors.New(m.Error)
+		}
+	}
 }
 
 // attach opens the container's output stream: the request is upgraded to a

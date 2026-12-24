@@ -280,7 +280,10 @@ process instead of four `docker` commands, which takes about 310 ms instead
 of 560 ms per container. When `DOCKER_HOST` points elsewhere, a docker
 context other than the default is in use, or `REPROBOT_DOCKER_CLI=1` is set,
 it drives the `docker` command instead. Both make the same container, and
-CI runs the sandbox tests both ways.
+CI runs the sandbox tests both ways. Missing images are pulled with the
+`docker` command, because it has the logins for private registries. Where it
+is not installed, as in reprobot's own image, the daemon is asked to pull,
+which works for every public image.
 
 An image can declare a `VOLUME`. Docker then mounts a new directory of the
 host's disk there, writable and without a size limit, also when the root is

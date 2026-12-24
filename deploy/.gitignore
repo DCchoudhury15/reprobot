@@ -1,0 +1,4 @@
+# Made by setup.sh. The settings and the keys must never be committed.
+/.env
+/etc/
+/data/

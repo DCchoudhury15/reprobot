@@ -14,7 +14,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#tested-on-real-cves">Real CVEs</a> ·
   <a href="https://dcchoudhury15.github.io/reprobot/">Documentation</a> ·
-  <a href="https://dcchoudhury15.github.io/reprobot/service/">Run it as a service</a> ·
+  <a href="https://dcchoudhury15.github.io/reprobot/docker/">Run it as a service</a> ·
   <a href="docs/DESIGN.md">Design</a>
 </p>
 
@@ -234,16 +234,17 @@ reprobot run --project project.yaml --bisect v1.0 repro.yaml
 
 ```
 == bisect ==
-  7ebe8dc3752b  good  NOT_REPRODUCED         no crash
-  52ffc114cf64  skip  BUILD_FAILED           BUILD_FAILED (profile "asan" did not build at 52ffc11), so this commit cannot tell
-  967e76a49396  good  NOT_REPRODUCED         no crash
-  c83624ec0b6c  good  NOT_REPRODUCED         no crash
-  663ae131745f  bad   REPRODUCED_AS_CLAIMED  the same crash
+  4165f8ec5a3d  good  NOT_REPRODUCED         no crash
+  a0f75c61bdbf  skip  BUILD_FAILED           BUILD_FAILED (profile "asan" did not build at a0f75c6: exit code 2), so this commit cannot tell
+  607c6e288e46  good  NOT_REPRODUCED         no crash
+  f91a4ca1f504  good  NOT_REPRODUCED         no crash
+  bdabb7597820  good  NOT_REPRODUCED         no crash
+  b8af2fa0830f  bad   REPRODUCED_AS_CLAIMED  the same crash
 
 bisect:    FOUND
-reason:    the crash first appears in 663ae13; its parent c83624e has no crash
-first bad: 663ae131745fbe57821608ea22c413884ddaced3
-last good: c83624ec0b6cf2f7f97f33317fa04d0b774b068f
+reason:    the crash first appears in b8af2fa; its parent bdabb75 has no crash
+first bad: b8af2fa0830f60421213cc5bde174b53248f07f2
+last good: bdabb7597820553f591909957b99461d960525dd
 ```
 
 It runs the report on GOOD first, then halves the commits between GOOD and
@@ -261,7 +262,14 @@ same with a `good_commit` field.
 ## Run it as a service
 
 `reprobot serve` takes reports over HTTP and shows result pages.
-`reprobot worker` runs them. Both share one Postgres database.
+`reprobot worker` runs them. Both share one Postgres database. With Docker,
+this starts all three on one machine:
+
+```sh
+cd deploy
+./setup.sh             # makes the settings, a signing key and a first token
+docker compose up -d
+```
 
 - 🎫 **API tokens.** Reporters see only their own reports; maintainers see their projects.
 - ⏱️ **Rate limits.** Each token can send 20 reports an hour by default.
@@ -270,7 +278,7 @@ same with a `good_commit` field.
 - ✍️ **Signing.** Workers can sign every result, and the API serves the public key.
 - 🐙 **GitHub App.** Private vulnerability reports on GitHub are checked, and the verdict is posted back as a comment on the advisory.
 
-Setup: [Set up the service](https://dcchoudhury15.github.io/reprobot/service/). All requests: [HTTP API](https://dcchoudhury15.github.io/reprobot/reference/api/).
+Setup: [with Docker](https://dcchoudhury15.github.io/reprobot/docker/) or [by hand](https://dcchoudhury15.github.io/reprobot/service/). All requests: [HTTP API](https://dcchoudhury15.github.io/reprobot/reference/api/).
 
 ## Signed results
 
@@ -311,6 +319,9 @@ go test ./...                            # unit and database tests (needs Docker
 go test -tags e2e ./internal/runner/     # real sanitizer builds in the sandbox
 go test -tags eval -timeout 60m ./eval/  # the real CVE evaluation
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem in
+reprobot itself, see [SECURITY.md](SECURITY.md).
 
 ## License
 

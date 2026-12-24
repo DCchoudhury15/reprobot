@@ -3,6 +3,9 @@ package sandbox
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,4 +181,64 @@ func TestApiErrorStatus(t *testing.T) {
 		t.Error(err)
 	}
 
+}
+
+// pull reads the daemon's progress to the end, and finds an error in it.
+func TestPull(t *testing.T) {
+	const digest = "gcc@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range []struct {
+		name, image, asks string
+		status            int
+		body              string
+		want              string // part of the error; empty for none
+	}{
+		{"tag", "gcc:15", "gcc:15", 200, `{"status":"Pulling"}` + "\n" + `{"status":"Done"}` + "\n", ""},
+		{"no tag", "gcc", "gcc:latest", 200, `{"status":"Done"}`, ""},
+		{"no tag, registry with a port", "localhost:5000/gcc", "localhost:5000/gcc:latest", 200, "", ""},
+		{"digest", digest, digest, 200, "", ""},
+		{"not found", "gcc:nope", "gcc:nope", 404, `{"message":"manifest unknown"}`, "404 manifest unknown"},
+		{"fails on the way", "gcc:15", "gcc:15", 200,
+			`{"status":"Pulling"}` + "\n" + `{"errorDetail":{"message":"no space left on device"},"error":"no space left on device"}`, "no space left"},
+		{"cut off", "gcc:15", "gcc:15", 200, `{"status":"Pull`, "unexpected EOF"},
+		{"bad name", "../containers", "", 200, "", "bad image"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asked := ""
+			e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/images/create" {
+					t.Errorf("got %s %s", r.Method, r.URL)
+				}
+				asked = r.URL.Query().Get("fromImage")
+				w.WriteHeader(c.status)
+				_, _ = io.WriteString(w, c.body)
+			})
+			err := e.pull(t.Context(), c.image)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("error %v, want %q", err, c.want)
+			}
+			if asked != c.asks {
+				t.Errorf("asked for %q, want %q", asked, c.asks)
+			}
+		})
+	}
+}
+
+// testEngine answers on a unix socket like the Docker daemon.
+func testEngine(t *testing.T, h http.HandlerFunc) *engine {
+	t.Helper()
+	// Not t.TempDir: a socket's path must be shorter than 108 bytes.
+	dir, err := os.MkdirTemp("", "rb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { srv.Close() })
+	return newEngine(sock)
 }

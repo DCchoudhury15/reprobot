@@ -44,3 +44,16 @@ jobs:
           if [ -n "$left" ]; then echo "$left"; exit 1; fi
           left=$(docker volume ls -q | sort | comm -13 "$RUNNER_TEMP/volumes" -)
           if [ -n "$left" ]; then xargs docker volume inspect <<< "$left"; exit 1; fi
+
+  service:
+    name: The service in Docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker volume ls -q | sort > "$RUNNER_TEMP/volumes"
+      - name: A real CVE through the whole service
+        run: deploy/test.sh
+      - name: No volumes left behind
+        run: |
+          left=$(docker volume ls -q | sort | comm -13 "$RUNNER_TEMP/volumes" -)
+          if [ -n "$left" ]; then xargs docker volume inspect <<< "$left"; exit 1; fi

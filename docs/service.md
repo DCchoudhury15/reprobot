@@ -18,7 +18,9 @@ flowchart LR
 | PostgreSQL | Keeps the queue, the reports and the results. |
 | `reprobot worker` | Takes the next report from the queue, builds, runs, and saves the result. |
 
-The steps below set up all three on one computer. You need [reprobot installed](install.md).
+The fastest way is [with Docker](docker.md). It starts all three with a few commands.
+
+This page shows how to do each step yourself, on one computer. You need [reprobot installed](install.md).
 
 ## 1. Start a database
 

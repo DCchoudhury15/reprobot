@@ -3,8 +3,9 @@
 # 1. check    the tag is a version and CHANGELOG.md has notes for it
 # 2. ci       all checks from ci.yml
 # 3. binary   a static binary for linux/amd64, tried on a real CVE
-# 4. release  a GitHub release with the binary and the notes
-# 5. install  go install from the public Go proxy, like a user would
+# 4. image    the Docker image on ghcr.io, for deploy/compose.yaml
+# 5. release  a GitHub release with the binary and the notes
+# 6. install  go install from the public Go proxy, like a user would
 name: release
 
 on:
@@ -60,9 +61,50 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # ci has just run the whole service with this image (deploy/test.sh).
+  image:
+    name: Docker image
+    needs: [ci, binary]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/dcchoudhury15/reprobot
+          # v0.2.0 gives :0.2.0 and :latest. A pre-release like v0.2.0-rc.1
+          # gives only :0.2.0-rc.1.
+          tags: |
+            type=semver,pattern={{version}}
+          flavor: |
+            latest=auto
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - name: Try the published image
+        run: |
+          image="ghcr.io/dcchoudhury15/reprobot:${GITHUB_REF_NAME#v}"
+          test "$(docker run --rm --pull always "$image" version)" = "reprobot ${GITHUB_REF_NAME#v}"
+
   release:
     name: GitHub release
-    needs: [ci, binary]
+    needs: [ci, binary, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
