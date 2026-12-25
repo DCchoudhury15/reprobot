@@ -182,5 +182,6 @@ function frame(dt, t) {
   if (busy) { C.look(view, mouse.x, mouse.y); p.over($(`[data-view=${here}] .pin`).getBoundingClientRect().top); } return run || turn ? 1 : soft ? .5 : false;
 }
 hero.ask(); type.show(); label(five.tag, ''); place(); document.documentElement.classList.add('ready');
+removeEventListener('click', early); early.on?.isConnected && early.on.click();   // a click that came before all this was ready
 if (core) core.st.run(frame); else { let prev = 0; const loop = n => { frame(Math.min(.05, (n - prev) / 1000), n / 1000); prev = n; requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
 Object.assign(window, { __st: core?.st, __c: core, __part: PART, __here: () => here });
