@@ -132,7 +132,12 @@ footer { position: absolute; z-index: 2; left: var(--pad); right: var(--pad); bo
 @media (max-height: 540px) and (min-aspect-ratio: 95/100) { :root { --H: 640px } section { height: auto } .pin { position: relative } h1 { font-size: 44px } h2 { font-size: 38px } .say p { margin: 14px 0 16px } .tricks button { font-size: 17px; padding-block: 5px } }
 @media (max-width: 1100px) and (min-aspect-ratio: 95/100) { .card .claim { font-size: 15px; line-height: 1.2 } #top .say { width: 40vw } .dock { grid-template-columns: minmax(0, 1fr) auto minmax(150px, .6fr); gap: 20px } .keys button { padding: 0 16px; font-size: 17px } .deck button { padding: 0 6px; font-size: 14.5px } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } * { transition-duration: .01ms !important } }
+.first main > section:not(:first-of-type), .first footer { content-visibility: hidden; contain-intrinsic-size: auto 100vh }
 </style>
+<script>
+// The first screen is laid out first, the rest of the page right after it. Not for a visit that starts further down: that needs the whole page.
+if (!location.hash && performance.getEntriesByType('navigation')[0]?.type === 'navigate') { document.documentElement.classList.add('first'); requestAnimationFrame(() => setTimeout(() => document.documentElement.classList.remove('first'))); }
+</script>
 </head>
 <body data-here="hero">
 <div id="still" aria-hidden="true"></div>
@@ -210,6 +215,15 @@ crash:     address heap-buffer-overflow, WRITE of size 1</pre></div>
 </div></section>
 </main>
 <script src="real.js"></script>
-<script type="module" src="page.js"></script>
+<script type="module">
+// The first screen comes first, with its letters and its picture. Only then the 3D scene starts: building it keeps the page busy.
+const soon = f => new Promise(r => f(() => setTimeout(r))), late = new Promise(r => setTimeout(r, 1500)), pic = new Image();
+pic.src = getComputedStyle(document.querySelector('#still')).backgroundImage.slice(5, -2);
+await soon(requestAnimationFrame);
+await Promise.race([late, Promise.all([document.fonts.ready, pic.decode().catch(() => {})])]);
+await soon(requestAnimationFrame);
+await import('./three.module.min.js'); await soon(f => f());
+import('./page.js');
+</script>
 </body>
 </html>

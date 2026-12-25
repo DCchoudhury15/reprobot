@@ -49,7 +49,7 @@ export const GROUP = { hero: 'run', dive: 'run', type: 'run', answers: 'run', ni
 const rest = () => new Promise(r => setTimeout(r));
 export async function openCore(canvas) {
   const st = stage(canvas, { fov: 27, near: .4, far: 260, bloom: .8, cut: 1.15, exposure: 1.1, vignette: .42, grain: .016 }), { scene: S, cam, R } = st, rand = rnd(11);
-  S.environment = studio(R, '#070d1f', [[13, 4.5, 1, 9, 1, '#eef4ff', 8], [16, 2.2, -5, 3.6, -13, '#86a8ff', 9], [2.4, 9, 13, 3, 2, '#ffbe8e', 5], [18, 9, 5, 9, 15, '#aebfe6', .85], [2, 10, -14, 4, 4, '#7f9be0', 2.6], [40, 40, 0, -12, 0, '#0b173c', .7]], .025); S.environmentIntensity = 1;
+  await rest(); S.environment = await studio(R, '#070d1f', [[13, 4.5, 1, 9, 1, '#eef4ff', 8], [16, 2.2, -5, 3.6, -13, '#86a8ff', 9], [2.4, 9, 13, 3, 2, '#ffbe8e', 5], [18, 9, 5, 9, 15, '#aebfe6', .85], [2, 10, -14, 4, 4, '#7f9be0', 2.6], [40, 40, 0, -12, 0, '#0b173c', .7]], .025); S.environmentIntensity = 1;
   await rest(); R.shadowMap.enabled = true; R.shadowMap.type = T.PCFSoftShadowMap; R.shadowMap.autoUpdate = false;
 
   /* ---------- light that comes from glowing rings and wires: one small picture of it, so forty lamps cost as much as one ---------- */
