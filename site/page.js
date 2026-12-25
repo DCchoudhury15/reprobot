@@ -6,7 +6,7 @@ const WARM = [1, .62, .24], BAD = [1, .13, .06], PALE = [.4, .62, 1];
 const set = (e, t) => { if (e.textContent !== t) e.textContent = t; }, put = (e, x, y, more = '') => { e.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)${more}`; };
 
 /* ---------- the scene; without WebGL the page still works as text ---------- */
-let core = null; try { core = await openCore($('#c')); } catch (e) { console.warn('no 3D here:', e.message); document.documentElement.classList.add('flat'); }
+let core = null; try { core = await (globalThis.scene || openCore($('#c'))); } catch (e) { console.warn('no 3D here:', e.message); document.documentElement.classList.add('flat'); }
 const no = () => {}, C = core || { ring: no, dark: no, still: no, show: no, on: () => [], wire: no, column: no, settle: () => 0, lamp: no, lamps: [], shine: no, look: no, at: () => [-999, -999] };
 const W = () => innerWidth, H = () => innerHeight; let here = '', moved = true, awake = 0;
 

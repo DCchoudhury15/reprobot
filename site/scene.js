@@ -1,5 +1,5 @@
 // Core memory from close up: a few large magnet rings on tight wires, above black glass. One unit is the way from one ring to the next.
-import { T, V, TAU, DEG, clamp, mix, studio, stage, PACK, OPEN } from './stage.js';
+import { T, V, TAU, DEG, clamp, mix, studio, stage, pause, PACK, OPEN } from './stage.js';
 const rnd = (s = 7) => () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
 
 /* ---------- where the rings are. Four groups lie far apart along z, and only the one in front of the camera is drawn ---------- */
@@ -45,12 +45,10 @@ export const tall = () => innerWidth / innerHeight < .95, lens = (f, a) => a < 1
 export function viewOf(k) { const v = { exp: 1.1, wide: 0, ...VIEWS[k], ...(tall() ? TALL[k] : {}) }; const a = innerWidth / innerHeight; if ((k === 'hero' || k === 'dive') && !tall() && a < 1.7) { v.sx += (1.7 - a) * .1; v.d *= 1 + (1.7 - a) * .34; v.focus *= 1 + (1.7 - a) * .34; } if (v.wide) { v.d = v.focus = v.wide / (2 * Math.tan(lens(v.fov, a) * DEG / 2) * a); } return v; }
 export const GROUP = { hero: 'run', dive: 'run', type: 'run', answers: 'run', nine: 'bugs', cheat: 'run', bisect: 'hunt', low: 'run', end: 'end' };
 
-// Built in small steps, so that the page can be read and scrolled meanwhile.
-const rest = () => new Promise(r => setTimeout(r));
+// Built in small steps (pause), so that the page can be read and scrolled meanwhile.
 export async function openCore(canvas) {
   const st = stage(canvas, { fov: 27, near: .4, far: 260, bloom: .8, cut: 1.15, exposure: 1.1, vignette: .42, grain: .016 }), { scene: S, cam, R } = st, rand = rnd(11);
-  await rest(); S.environment = await studio(R, '#070d1f', [[13, 4.5, 1, 9, 1, '#eef4ff', 8], [16, 2.2, -5, 3.6, -13, '#86a8ff', 9], [2.4, 9, 13, 3, 2, '#ffbe8e', 5], [18, 9, 5, 9, 15, '#aebfe6', .85], [2, 10, -14, 4, 4, '#7f9be0', 2.6], [40, 40, 0, -12, 0, '#0b173c', .7]], .025); S.environmentIntensity = 1;
-  await rest(); R.shadowMap.enabled = true; R.shadowMap.type = T.PCFSoftShadowMap; R.shadowMap.autoUpdate = false;
+  await pause(); R.shadowMap.enabled = true; R.shadowMap.type = T.PCFSoftShadowMap; R.shadowMap.autoUpdate = false; S.environment = studio(R, '#070d1f', [[13, 4.5, 1, 9, 1, '#eef4ff', 8], [16, 2.2, -5, 3.6, -13, '#86a8ff', 9], [2.4, 9, 13, 3, 2, '#ffbe8e', 5], [18, 9, 5, 9, 15, '#aebfe6', .85], [2, 10, -14, 4, 4, '#7f9be0', 2.6], [40, 40, 0, -12, 0, '#0b173c', .7]], .025); S.environmentIntensity = 1;
 
   /* ---------- light that comes from glowing rings and wires: one small picture of it, so forty lamps cost as much as one ---------- */
   const smooth = R.extensions.has('OES_texture_float_linear'), light = new Float32Array(GW * GH * 4), sent = smooth ? light : new Uint16Array(light.length), tGlow = new T.DataTexture(sent, GW, GH, T.RGBAFormat, smooth ? T.FloatType : T.HalfFloatType); tGlow.minFilter = tGlow.magFilter = T.LinearFilter; tGlow.needsUpdate = true;
@@ -83,7 +81,7 @@ float n3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); re
   const ferrite = lit(new T.MeshPhysicalMaterial({ color: '#3a3c45', metalness: .72, roughness: .36, clearcoat: .35, clearcoatRoughness: .3, envMapIntensity: 1.25 }), { hot: 1 });
   const all = Object.entries(GROUPS).flatMap(([group, g]) => g.zs.flatMap(z => g.xs.map(x => ({ group, x, z })))), spot = new Map(all.map((o, i) => [o.x + ',' + o.z, i])), now = new Float32Array(all.length * 4), want = new Float32Array(all.length * 4), parts = {}; let first = 0;
   for (const [name, g] of Object.entries(GROUPS)) {
-    await rest(); const n = g.xs.length * g.zs.length, shape = ringShape(.415, .245, .135, .020, g.corner, g.seg), hot = new T.InstancedBufferAttribute(now.subarray(first * 4, (first + n) * 4), 4); hot.setUsage(T.DynamicDrawUsage); shape.setAttribute('aHot', hot);
+    await pause(); const n = g.xs.length * g.zs.length, shape = ringShape(.415, .245, .135, .020, g.corner, g.seg), hot = new T.InstancedBufferAttribute(now.subarray(first * 4, (first + n) * 4), 4); hot.setUsage(T.DynamicDrawUsage); shape.setAttribute('aHot', hot);
     const mesh = new T.InstancedMesh(shape, ferrite, n), box = new T.Group(); mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; box.add(mesh); box.visible = false; S.add(box);
     if (name === 'run') for (let i = 0; i < n; i++) mesh.setColorAt(i, new T.Color(g.xs[i % g.xs.length] === CLAIM ? '#a02224' : '#ffffff')); parts[name] = { box, mesh, hot, first, n, rest: Array.from({ length: n }, () => [(rand() - .5) * .05, (rand() - .5) * .04, (rand() - .5) * .05, (rand() - .5) * .09, (rand() - .5) * .16]) }; first += n;
   }
@@ -97,10 +95,10 @@ float n3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); re
     const x0 = Math.min(...g.xs) - 7.2, x1 = Math.max(...g.xs) + 7.2, z0 = Math.max(...g.zs) + 2.7, z1 = Math.min(...g.zs) - 2.7;
     const rows = g.zs.map(z => { const id = rowId.size, w = wob(.018, 2.1, z * 7), v = wob(.016, 1.3, z * 3); rowId.set(z, id); return { fn: t => { const x = mix(x0, x1, t); return V(x, .058 + w(x), z + v(x)); }, n: 130, r: .043, id, along: 'x' }; });
     const cols = g.xs.map(x => { const id = colId.size, w = wob(.016, 1.7, x * 5), v = wob(.018, 1.2, x); colId.set(name + x, id); return { fn: t => { const z = mix(z0, z1, t); return V(x + w(z), -.058 + v(z), z); }, n: 60, r: .036, id, along: 'z' }; });
-    for (const [l, m] of [[rows, copper], [cols, brass]]) { await rest(); const o = new T.Mesh(wires(l, name === 'run' ? 14 : 9, [Math.min(...g.xs), Math.min(...g.zs), Math.max(...g.xs), Math.max(...g.zs)]), m); o.castShadow = true; o.frustumCulled = false; parts[name].box.add(o); }
+    for (const [l, m] of [[rows, copper], [cols, brass]]) { await pause(); const o = new T.Mesh(wires(l, name === 'run' ? 14 : 9, [Math.min(...g.xs), Math.min(...g.zs), Math.max(...g.xs), Math.max(...g.zs)]), m); o.castShadow = true; o.frustumCulled = false; parts[name].box.add(o); }
   }
 
-  await rest();
+  await pause();
   /* ---------- the black glass, and the dark behind it ---------- */
   const back = { uSize: { value: new T.Vector2(1, 1) }, uSpot: { value: new T.Vector2(.72, .62) }, uLift: { value: 1 } };
   const BACK = `uniform vec2 uSize, uSpot; uniform float uLift; vec3 backdrop(vec2 p){ vec2 q = (p - uSpot) * vec2(uSize.x / uSize.y, 1.); return mix(vec3(.0016, .0030, .0085), vec3(.0040, .0080, .0230), smoothstep(.1, 1., p.y)) + vec3(.020, .036, .100) * uLift * exp(-dot(q, q) * 3.2); }`;
@@ -135,6 +133,6 @@ ${OPEN}void main(){ vec4 q = uMirror * vec4(vW, 1.); vec2 p = q.xy / q.w; vec3 t
   function settle(dt) { const s = 1 - Math.exp(-dt * 10); let far = 0; for (let i = 0; i < want.length; i++) { const d = want[i] - now[i]; if (d) { if (Math.abs(d) < .002) now[i] = want[i]; else { now[i] += d * s; far = 1; } } } if (far) for (const k in parts) parts[k].hot.needsUpdate = true; return far; }
   const eye = V(), to = V();
   function look(v, px = 0, py = 0) { const yaw = v.yaw * DEG + px * .07, el = v.el * DEG + py * .035, a = st.W / st.H; cam.fov = lens(v.fov, a); cam.setViewOffset(st.W, st.H, -v.sx * st.W, -v.sy * st.H, st.W, st.H); to.set(v.x, v.y, v.z); eye.set(v.x + Math.sin(yaw) * v.d * Math.cos(el), v.y + v.d * Math.sin(el), v.z + Math.cos(yaw) * v.d * Math.cos(el)); cam.position.copy(eye); cam.lookAt(to); cam.updateProjectionMatrix(); cam.updateMatrixWorld(); st.set.exposure = v.exp; for (const k in parts) if (parts[k].box.visible) face(k, v.turn); back.uSpot.value.set(.5 + v.sx * .9, .6 - v.sy); }
-  show(['run'], 'run');
+  show(['run'], 'run'); st.warm().catch(() => {});
   return { st, S, cam, ring, dark, still, wire, column, settle, lamp, lamps, shine, look, show, on, at: (x, y, z) => st.at(V(x, y, z)), now, want, of: (x, z) => { const i = spot.get(x + ',' + z); return i === undefined ? null : [...want.subarray(i * 4, i * 4 + 4)]; }, count: all.length, key, mats: { ferrite, copper, brass }, back };
 }
