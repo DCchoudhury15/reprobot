@@ -6,7 +6,7 @@ const WARM = [1, .62, .24], BAD = [1, .13, .06], PALE = [.4, .62, 1];
 const set = (e, t) => { if (e.textContent !== t) e.textContent = t; }, put = (e, x, y, more = '') => { e.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)${more}`; };
 
 /* ---------- the scene; without WebGL the page still works as text ---------- */
-let core = null; try { core = openCore($('#c')); } catch (e) { console.warn('no 3D here:', e.message); document.documentElement.classList.add('flat'); }
+let core = null; try { core = await openCore($('#c')); } catch (e) { console.warn('no 3D here:', e.message); document.documentElement.classList.add('flat'); }
 const no = () => {}, C = core || { ring: no, dark: no, still: no, show: no, on: () => [], wire: no, column: no, settle: () => 0, lamp: no, lamps: [], shine: no, look: no, at: () => [-999, -999] };
 const W = () => innerWidth, H = () => innerHeight; let here = '', moved = true, awake = 0;
 
@@ -167,7 +167,7 @@ function enter(k) {
   if (k === 'answers' && five.i < 0) five.pick(0); if (k === 'nine') nine.rows.length ? nine.shade() : nine.load(); if (k === 'bisect' && (!hunt.n || hunt.n !== (tall() ? 16 : 32))) hunt.fresh(); if (k === 'low' && !show.rows.length) show.load(); if (k === 'end') last.load(); wake();
 }
 // between two places; distances change by the same share in the same time
-const blend = (a, b, e, to = {}) => { for (const x in b) to[x] = (x === 'd' || x === 'focus') && a[x] > 0 && b[x] > 0 ? a[x] * (b[x] / a[x]) ** e : a[x] + (b[x] - a[x]) * e; return to; };
+const blend = (a, b, e, to = {}) => { for (const x in b) to[x] = x === 'd' ? a[x] * (b[x] / a[x]) ** e : a[x] + (b[x] - a[x]) * e; return to; };
 let path = [0, 0, 1], drawn = new Set(['run']); const seat = i => { const k = secs[i].dataset.view; return k === 'hero' && hero.zoom ? blend(viewOf('hero'), viewOf('dive'), ease(hero.zoom)) : viewOf(k); }; function aim() { blend(seat(path[0]), seat(path[1]), path[2], view); }
 function place() {
   const h = H(); let i = 0, k = 1; for (let j = 1; j < secs.length; j++) { const a = clamp((h * .98 - secs[j].getBoundingClientRect().top) / (h * .86)); if (a > 0) { i = j; k = a; } }
@@ -179,7 +179,7 @@ addEventListener('scroll', place, { passive: true }); addEventListener('resize',
 function frame(dt, t) {
   clock = t; const s = 1 - Math.exp(-dt * 3.5), dx = mouse.tx - mouse.x, dy = mouse.ty - mouse.y, turn = !calm && Math.abs(dx) + Math.abs(dy) > .003; if (turn) { mouse.x += dx * s; mouse.y += dy * s; }
   const p = PART[here]; C.lamps.length = 0; const run = p.step(dt, t) || moved; if (run) C.shine(); moved = false; const soft = C.settle(dt), busy = run || soft || turn;
-  if (busy) { C.look(view, mouse.x, mouse.y); p.over($(`[data-view=${here}] .pin`).getBoundingClientRect().top); } return busy ? 1 : false;
+  if (busy) { C.look(view, mouse.x, mouse.y); p.over($(`[data-view=${here}] .pin`).getBoundingClientRect().top); } return run || turn ? 1 : soft ? .5 : false;
 }
 hero.ask(); type.show(); label(five.tag, ''); place(); document.documentElement.classList.add('ready');
 if (core) core.st.run(frame); else { let prev = 0; const loop = n => { frame(Math.min(.05, (n - prev) / 1000), n / 1000); prev = n; requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
